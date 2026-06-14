@@ -179,6 +179,25 @@ def save_csv(sc, session_num):
     print(f"  CSV保存: {filepath}")
 
 
+def save_csv_from_sheet(ss, sheet_name, session_num):
+    """既存シートのデータをCSVとして保存する"""
+    import csv
+    os.makedirs("data", exist_ok=True)
+    filepath = f"data/votes_{session_num}.csv"
+    
+    if os.path.exists(filepath):
+        print(f"  CSV既存のためスキップ: {filepath}")
+        return
+    
+    ss.select_sheet(sheet_name)
+    all_data = ss.ws.get_all_values()
+    
+    with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
+        writer = csv.writer(f)
+        writer.writerows(all_data)
+    print(f"  CSV保存（シートから）: {filepath}")
+    
+
 # ── メイン ────────────────────────────────────────
 def run():
     jsonf = get_creds_path()
