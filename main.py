@@ -21,14 +21,16 @@ INFO_COLS       = 7   # 議員情報列数（議員名〜欠席率）
 # ── 認証 ──────────────────────────────────────────
 def get_creds_path():
     creds_json = os.environ.get('GOOGLE_CREDENTIALS')
+    print(f"GOOGLE_CREDENTIALS の長さ: {len(creds_json) if creds_json else 'None'}")
     if creds_json:
         path = '/tmp/creds.json'
-        # すでにdictの場合とstr両方に対応
-        creds_dict = json.loads(creds_json) if isinstance(creds_json, str) else creds_json
+        creds_dict = json.loads(creds_json)
         with open(path, 'w') as f:
             json.dump(creds_dict, f)
+        print(f"認証ファイル書き込み完了: {path}")
         return path
-    return "drive/MyDrive/Colab Notebooks/newscheck-somoud-a7decbc2f8ce.json"
+    # 環境変数がない場合はエラーで止める（ローカル用パスへのフォールバックをしない）
+    raise EnvironmentError("環境変数 GOOGLE_CREDENTIALS が設定されていません")
 
 # ── 会期リスト取得 ────────────────────────────────
 def wareki_to_date(wareki_str):
