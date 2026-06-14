@@ -188,12 +188,13 @@ def run():
             print(f"  新規法案 {len(new_ids)}件を追加")
             append_new_bills(ss, sc, sheet_name, new_ids, existing_ids)
 
-        save_csv(sc, num)
-
         # シートなし or 終了済みシートなし → 全書き込み
         else:
             write_full(ss, sc, sheet_name)
+        
+        save_csv(sc, num)
 
+    
     ss.sort_sheets()
     print("\n===== 全会期 書き込み完了 =====")
 
