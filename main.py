@@ -217,6 +217,7 @@ def run():
         # 終了済み＋シートあり → スキップ
         if is_closed and sheet_exists:
             print("  スキップ（完結済みシートあり）")
+            save_csv_from_sheet(ss, sheet_name, num)
             continue
 
         # データ取得
@@ -235,6 +236,7 @@ def run():
             new_ids = [id for id in bill_ids if id not in existing_ids]
             if not new_ids:
                 print("  新規法案なし、スキップ")
+                save_csv_from_sheet(ss, sheet_name, num)
                 continue
             print(f"  新規法案 {len(new_ids)}件を追加")
             append_new_bills(ss, sc, sheet_name, new_ids, existing_ids)
