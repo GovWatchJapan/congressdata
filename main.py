@@ -20,14 +20,15 @@ INFO_COLS       = 7   # 議員情報列数（議員名〜欠席率）
 
 # ── 認証 ──────────────────────────────────────────
 def get_creds_path():
-    """GitHub Actions では環境変数から、ローカルでは固定パスを使う"""
     creds_json = os.environ.get('GOOGLE_CREDENTIALS')
     if creds_json:
         path = '/tmp/creds.json'
+        # すでにdictの場合とstr両方に対応
+        creds_dict = json.loads(creds_json) if isinstance(creds_json, str) else creds_json
         with open(path, 'w') as f:
-            json.dump(json.loads(creds_json), f)
+            json.dump(creds_dict, f)
         return path
-    return "credentials.json"
+    return "drive/MyDrive/Colab Notebooks/newscheck-somoud-a7decbc2f8ce.json"
 
 # ── 会期リスト取得 ────────────────────────────────
 def wareki_to_date(wareki_str):
