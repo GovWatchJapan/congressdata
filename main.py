@@ -137,6 +137,16 @@ def append_new_bills(ss, sc, sheet_name, new_ids, existing_ids):
     print(f"  {len(new_ids)}件の新規法案を追加完了")
 
 
+# ── CSV出力 ───────────────────────────────────────
+def save_csv(sc, session_num):
+    """データをCSVファイルとして data/ ディレクトリに保存する"""
+    os.makedirs("data", exist_ok=True)
+    filepath = f"data/votes_{session_num}.csv"
+    table = sc.build_table()
+    sc.table_to_csv(table, filepath)
+    print(f"  CSV保存: {filepath}")
+    
+
 # ── メイン ────────────────────────────────────────
 def run():
     jsonf = get_creds_path()
@@ -177,6 +187,8 @@ def run():
                 continue
             print(f"  新規法案 {len(new_ids)}件を追加")
             append_new_bills(ss, sc, sheet_name, new_ids, existing_ids)
+
+        save_csv(sc, num)
 
         # シートなし or 終了済みシートなし → 全書き込み
         else:
