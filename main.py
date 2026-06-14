@@ -140,12 +140,44 @@ def append_new_bills(ss, sc, sheet_name, new_ids, existing_ids):
 # ── CSV出力 ───────────────────────────────────────
 def save_csv(sc, session_num):
     """データをCSVファイルとして data/ ディレクトリに保存する"""
+    import csv
     os.makedirs("data", exist_ok=True)
     filepath = f"data/votes_{session_num}.csv"
-    table = sc.build_table()
+
+    # 既存CSVがあれば読み込む
+    if os.path.exists(filepath):
+        with open(filepath, 'r', encoding='utf-8-sig') as f:
+            reader = csv.reader(f)
+            existing_table = list(reader)
+
+        # 既存の法案IDリスト（1行目のINFO_COLS列目以降）
+        existing_ids = existing_table[0][INFO_COLS:]
+        new_table = sc.build_table()
+        new_ids = new_table[0][INFO_COLS:]
+
+        # 差分IDのみ追加
+        add_ids = [id for id in new_ids if id not in existing_ids]
+        if not add_ids:
+            print(f"  CSV更新不要: {filepath}")
+            return
+
+        # 列を追加マージ
+        add_col_idx = [new_table[0].index(id) for id in add_ids]
+        merged = []
+        for i, row in enumerate(existing_table):
+            if i < len(new_table):
+                add_cols = [new_table[i][j] for j in add_col_idx]
+            else:
+                add_cols = [""] * len(add_ids)
+            merged.append(row + add_cols)
+
+        table = merged
+    else:
+        table = sc.build_table()
+
     sc.table_to_csv(table, filepath)
     print(f"  CSV保存: {filepath}")
-    
+
 
 # ── メイン ────────────────────────────────────────
 def run():
