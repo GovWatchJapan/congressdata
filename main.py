@@ -27,8 +27,7 @@ def get_creds_path():
         with open(path, 'w') as f:
             json.dump(json.loads(creds_json), f)
         return path
-    return "drive/MyDrive/Colab Notebooks/newscheck-somoud-a7decbc2f8ce.json"
-
+    return "credentials.json"
 
 # ── 会期リスト取得 ────────────────────────────────
 def wareki_to_date(wareki_str):
