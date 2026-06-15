@@ -1,12 +1,12 @@
 # congressdata
 
-参議院本会議の投票データを自動収集し、Google スプレッドシートおよび CSV ファイルとして出力するツールです。
+参議院本会議の投票データを自動収集し、CSV ファイルとして出力するツールです。
 
 ## 概要
 
 - 参議院公式サイト（sangiin.go.jp）から本会議の記名投票データをスクレイピング
 - 議員ごと・法案ごとの賛否（賛成 / 反対 / 投票なし）を収集
-- Google スプレッドシートへの書き込みと、リポジトリへの CSV 保存を自動実行
+- リポジトリへの CSV 保存を自動実行
 - GitHub Actions により定期実行（毎週月曜 10:00 JST）、または手動実行が可能
 
 ### 対象データ
@@ -22,7 +22,6 @@
 ```
 congressdata/
 ├── scraping.py              # スクレイピングクラス（ScrapingConcillors）
-├── spreadsheet.py           # スプレッドシート操作クラス（SpreadSheet）
 ├── main.py                  # メイン実行スクリプト（差分更新ロジック）
 ├── requirements.txt         # 依存ライブラリ
 ├── data/                    # CSV出力先（自動生成）
@@ -37,29 +36,6 @@ congressdata/
 ---
 
 ## 出力形式
-
-### Google スプレッドシート
-
-会期ごとに1シートが作成されます（例：`第217回_投票結果`）。
-
-| 行 | 内容 |
-|----|------|
-| 1行目 | 法案ID（例：`217-0620-v001`） |
-| 2行目 | 法案名 |
-| 3行目 | 投票日 |
-| 4行目 | 投票結果ページURL / 議員情報ラベル |
-| 5行目以降 | 議員ごとの投票行動 |
-
-| 列 | 内容 |
-|----|------|
-| 1列目 | 議員名 |
-| 2列目 | 政党/会派 |
-| 3列目 | 選挙区 |
-| 4列目 | 任期満了日 |
-| 5列目 | プロフィールURL |
-| 6列目 | 会派変更フラグ（True/False） |
-| 7列目 | 欠席率（投票なし率） |
-| 8列目以降 | 各法案への投票行動（賛成 / 反対 / 投票なし / 空白=起立採決） |
 
 ### CSV ファイル（`data/` ディレクトリ）
 
@@ -170,7 +146,6 @@ Google スプレッドシートを操作するクラスです。
 ### 必要なもの
 
 - Python 3.11 以上
-- Google サービスアカウント（スプレッドシートへの書き込み権限が必要）
 - GitHub リポジトリ（Actions 実行用）
 
 ### インストール
@@ -178,27 +153,6 @@ Google スプレッドシートを操作するクラスです。
 ```bash
 pip install -r requirements.txt
 ```
-
-### Google 認証の設定
-
-1. Google Cloud Console でサービスアカウントを作成
-2. サービスアカウントに対象スプレッドシートの編集権限を付与
-3. JSON キーをダウンロード
-
-**ローカル実行の場合**：`spreadsheet.py` の `__init__` の `jsonf` デフォルト値を JSON キーのパスに変更してください。
-
-**GitHub Actions の場合**：JSON キーの中身を1行に圧縮して GitHub Secrets に登録します。
-
-```python
-import json
-with open("your-credentials.json") as f:
-    creds = json.load(f)
-print(json.dumps(creds))  # この出力をSecretに登録
-```
-
-GitHub リポジトリの `Settings` → `Secrets and variables` → `Actions` → `New repository secret` で登録：
-- Name: `SERVICE_ACCOUNT_JSON`
-- Value: 上記コマンドの出力
 
 ### ローカル実行
 
