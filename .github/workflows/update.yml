@@ -20,10 +20,8 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run scraper
-        env:
-          GOOGLE_CREDENTIALS: ${{ secrets.SERVICE_ACCOUNT_JSON }}
         run: python main.py
-
+  
       - name: Commit and push CSVs
         run: |
           git config user.name "github-actions[bot]"
