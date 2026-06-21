@@ -1,0 +1,8 @@
+{
+  "_comment": "Wayback Machine 等のアーカイブURLを会期番号ごとに手動で登録するファイルです。公式サイトの議員一覧ページ（giin.htm）が消失している会期について、ここにアーカイブURLを追記してください。",
+  "_format_example": {
+    "214": "https://web.archive.org/web/20241101211141/https://www.sangiin.go.jp/japanese/joho1/kousei/giin/214/giin.htm"
+  },
+
+  "214": "https://web.archive.org/web/20241101211141/https://www.sangiin.go.jp/japanese/joho1/kousei/giin/214/giin.htm"
+}

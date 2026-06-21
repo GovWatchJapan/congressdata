@@ -1,18 +1,30 @@
 # -*- coding: utf-8 -*-
 import datetime
+import json
 import os
 import re
+
 import requests
 from bs4 import BeautifulSoup
 
 from scraping import ScrapingConcillors
 
-TARGET_START = datetime.date(2024, 10, 1)
-HEADER_ROWS  = 4
-INFO_COLS    = 7
+# ── 定数 ──────────────────────────────────────────
+TARGET_START   = datetime.date(2024, 10, 1)  # ねじれ国会成立以降
+HEADER_ROWS    = 4   # ヘッダー行数（法案ID / 法案名 / 日付 / URL）
+INFO_COLS      = 9   # 議員情報列数（議員名〜出典URL）
+
+DATA_DIR       = "data"
+CONFIG_DIR     = "config"
+ARCHIVE_URLS_PATH = os.path.join(CONFIG_DIR, "archive_urls.json")
 
 
+# ── 会期リスト取得 ────────────────────────────────
 def wareki_to_date(wareki_str):
+    """
+    和暦文字列を datetime.date に変換する
+    例: "令和7年1月24日" → date(2025, 1, 24)
+    """
     wareki_map = {'令和': 2018, '平成': 1988, '昭和': 1925}
     for era, base in wareki_map.items():
         if era in wareki_str:
@@ -23,6 +35,10 @@ def wareki_to_date(wareki_str):
 
 
 def get_target_sessions():
+    """
+    参議院サイトから会期リストを取得し、TARGET_START 以降の会期を返す
+    戻り値: [{'number': int, 'is_closed': bool}, ...]
+    """
     url = "https://www.sangiin.go.jp/japanese/touhyoulist/touhyoulist.html"
     page = requests.get(url)
     soup = BeautifulSoup(page.content.decode("utf-8", "ignore"), "html.parser")
@@ -58,22 +74,67 @@ def get_target_sessions():
     return sorted(sessions, key=lambda s: s['number'])
 
 
-def save_csv(sc, session_num):
-    """データをCSVファイルとして data/ ディレクトリに保存する"""
-    os.makedirs("data", exist_ok=True)
-    filepath = f"data/votes_{session_num}.csv"
+# ── アーカイブURL設定の読み込み ───────────────────
+def load_archive_urls():
+    """
+    config/archive_urls.json を読み込む。
+    {"会期番号(文字列)": "アーカイブURL", ...} の形式。
+    "_" で始まるキーはコメント用なので無視する。
+    """
+    if not os.path.exists(ARCHIVE_URLS_PATH):
+        return {}
+    with open(ARCHIVE_URLS_PATH, 'r', encoding='utf-8') as f:
+        raw = json.load(f)
+    return {k: v for k, v in raw.items() if not k.startswith('_')}
+
+
+# ── 議員情報（members_XXX.json）の保存・読み込み ──
+def members_json_path(session_num):
+    return os.path.join(DATA_DIR, f"members_{session_num}.json")
+
+
+def load_members_json(session_num):
+    """既存の members_XXX.json を読み込む。なければ None。"""
+    path = members_json_path(session_num)
+    if not os.path.exists(path):
+        return None
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_members_json(sc, session_num):
+    """CVL_concillors を members_XXX.json として保存する"""
+    os.makedirs(DATA_DIR, exist_ok=True)
+    path = members_json_path(session_num)
+    with open(path, 'w', encoding='utf-8') as f:
+        json.dump(sc.export_concillors(), f, ensure_ascii=False, indent=2)
+    print(f"  議員情報保存: {path}")
+
+
+# ── 投票データ（votes_XXX.csv）の保存 ─────────────
+def save_votes_csv(sc, session_num):
+    """
+    投票データを CSV として保存する。
+    既存CSVがあれば法案列のみ差分マージする（議員情報は最新で上書き）。
+    """
+    os.makedirs(DATA_DIR, exist_ok=True)
+    filepath = os.path.join(DATA_DIR, f"votes_{session_num}.csv")
+
+    new_table = sc.build_table()
+
     if os.path.exists(filepath):
-        # 既存CSVとの差分マージ
         import csv
         with open(filepath, 'r', encoding='utf-8-sig') as f:
             existing_table = list(csv.reader(f))
+
         existing_ids = existing_table[0][INFO_COLS:]
-        new_table = sc.build_table()
         new_ids = new_table[0][INFO_COLS:]
         add_ids = [id for id in new_ids if id not in existing_ids]
+
         if not add_ids:
-            print(f"  CSV更新不要: {filepath}")
+            print(f"  CSV更新不要（新規法案なし）: {filepath}")
             return
+
         add_col_idx = [new_table[0].index(id) for id in add_ids]
         merged = []
         for i, row in enumerate(existing_table):
@@ -84,38 +145,51 @@ def save_csv(sc, session_num):
             merged.append(row + add_cols)
         table = merged
     else:
-        table = sc.build_table()
+        table = new_table
 
     sc.table_to_csv(table, filepath)
-    print(f"  CSV保存: {filepath}")
 
 
+# ── メイン ────────────────────────────────────────
 def run():
     sessions = get_target_sessions()
+    archive_urls = load_archive_urls()
     print(f"対象会期: {[s['number'] for s in sessions]}")
+    print(f"アーカイブURL登録済み会期: {list(archive_urls.keys())}")
 
     for session in sessions:
         num       = session['number']
         is_closed = session['is_closed']
-        filepath  = f"data/votes_{num}.csv"
+        votes_path = os.path.join(DATA_DIR, f"votes_{num}.csv")
 
         print(f"\n===== 第{num}回 (終了済み:{is_closed}) =====")
 
         # 終了済み＋CSVあり → スキップ
-        if is_closed and os.path.exists(filepath):
+        if is_closed and os.path.exists(votes_path):
             print("  スキップ（完結済みCSVあり）")
             continue
 
         sc = ScrapingConcillors()
         sc.input_CVL_session(num)
-        sc.ret_CVL()
+        sc.ret_CVL()  # 法案取得 → 投票取得 → 議員情報取得（公式）まで一括実行
 
         bill_ids = [id for id, v in sc.CVL_bills.items() if v.get('vote_type') == '記名投票']
         if not bill_ids:
             print("  スキップ（記名投票なし）")
             continue
 
-        save_csv(sc, num)
+        # 公式サイトで議員情報が取得できなかった議員を、過去の members_XXX.json から補完
+        existing_members = load_members_json(num)
+        if existing_members:
+            sc.fill_missing_concillors_from_archive(existing_members)
+
+        # config/archive_urls.json に登録されたアーカイブURLがあれば、そこからも補完を試みる
+        if str(num) in archive_urls:
+            print(f"  アーカイブURLから議員情報を補完: {archive_urls[str(num)]}")
+            sc.ret_concillors(url=archive_urls[str(num)], source="archive")
+
+        save_members_json(sc, num)
+        save_votes_csv(sc, num)
 
     print("\n===== 全会期 処理完了 =====")
 

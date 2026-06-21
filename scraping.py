@@ -52,17 +52,28 @@ class ScrapingConcillors:
         self.ret_votes()
         self.ret_concillors()
 
-    def ret_concillors(self):
-        """議員一覧ページから議員情報（URL・選挙区・任期）を取得する"""
-        request_page = requests.get(self.CVL_session['url_concillors'])
+    # ── 議員情報取得（公式サイト / アーカイブ共通）──────
+    def ret_concillors(self, url=None, source="official"):
+        """
+        議員一覧ページから議員情報（URL・選挙区・任期）を取得する。
+
+        url: 取得先URL。省略時は当該会期の公式ページ（self.CVL_session['url_concillors']）を使う。
+             Wayback Machine等のアーカイブURLを渡すことで過去データの取得にも使える。
+        source: 取得元の種別。"official"（公式サイト）または "archive"（アーカイブ）。
+                CVL_concillors の各議員情報に記録される。
+        """
+        target_url = url or self.CVL_session['url_concillors']
+        request_page = requests.get(target_url)
         soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
 
         tables = soup.find_all("table", class_="list")
         if len(tables) < 2:
-            print("議員一覧テーブルが見つかりません")
-            return
+            print(f"議員一覧テーブルが見つかりません（source={source}, url={target_url}）")
+            return False
 
         giin_table = tables[1]
+        fetched_at = self.today
+        found_any = False
 
         for tr in giin_table.find_all("tr"):
             tds = tr.find_all("td")
@@ -77,26 +88,76 @@ class ScrapingConcillors:
             name = re.sub(r'[\[［].*?[\]］]', '', raw)
             name = name.replace('\u3000', '').replace(' ', '').replace('　', '').strip()
             href = link.get("href", "")
-            profile_url = self.CVL_rooturl + "/japanese/joho1/kousei/giin/" + href.lstrip("../")
+
+            # アーカイブURLの場合、相対パスの起点が異なるため両対応にする
+            if href.startswith("http"):
+                profile_url = href
+            else:
+                profile_url = self.CVL_rooturl + "/japanese/joho1/kousei/giin/" + href.lstrip("../")
 
             sect     = tds[2].get_text(strip=True)  # 会派
             district = tds[3].get_text(strip=True)  # 選挙区
             term     = tds[4].get_text(strip=True) if len(tds) > 4 else ""  # 任期満了
 
-            if name in self.CVL_concillors:
-                self.CVL_concillors[name]['url']      = profile_url
-                self.CVL_concillors[name]['district'] = district
-                self.CVL_concillors[name]['term']     = term
-            else:
-                self.CVL_concillors[name] = {
-                    'sect':     sect,
-                    'url':      profile_url,
-                    'district': district,
-                    'term':     term,
-                    'change':   False
-                }
+            found_any = True
+            info = {
+                'sect':       sect,
+                'url':        profile_url,
+                'district':   district,
+                'term':       term,
+                'change':     False,
+                'source':     source,
+                'source_url': target_url,
+                'fetched_at': fetched_at,
+            }
 
-        print(f"議員情報取得完了: {len(self.CVL_concillors)}名")
+            if name in self.CVL_concillors:
+                # 既存情報があれば選挙区・任期・URL・出典のみ更新（sect/changeは投票データ側の判定を優先）
+                self.CVL_concillors[name]['url']        = info['url']
+                self.CVL_concillors[name]['district']   = info['district']
+                self.CVL_concillors[name]['term']       = info['term']
+                self.CVL_concillors[name]['source']     = info['source']
+                self.CVL_concillors[name]['source_url'] = info['source_url']
+                self.CVL_concillors[name]['fetched_at'] = info['fetched_at']
+            else:
+                self.CVL_concillors[name] = info
+
+        print(f"議員情報取得完了（source={source}）: {len(self.CVL_concillors)}名")
+        return found_any
+
+    def fill_missing_concillors_from_archive(self, archive_members):
+        """
+        公式サイトから取得できなかった議員情報を、アーカイブ済みデータ（dict）から補完する。
+
+        archive_members: {議員名: {sect, url, district, term, source, source_url, fetched_at, ...}}
+                          load_members_json() 等で読み込んだ辞書を渡す。
+        """
+        filled = 0
+        for name in list(self.CVL_votes.keys()):
+            current = self.CVL_concillors.get(name)
+            has_url = current and current.get('url')
+            if has_url:
+                continue  # 既に情報がある議員はスキップ
+
+            archived = archive_members.get(name)
+            if not archived:
+                continue  # アーカイブにも情報がない
+
+            self.CVL_concillors[name] = {
+                'sect':       archived.get('sect', current.get('sect', '') if current else ''),
+                'url':        archived.get('url', ''),
+                'district':   archived.get('district', ''),
+                'term':       archived.get('term', ''),
+                'change':     current.get('change', False) if current else False,
+                'source':     'archive',
+                'source_url': archived.get('source_url', ''),
+                'fetched_at': archived.get('fetched_at', ''),
+            }
+            filled += 1
+
+        if filled:
+            print(f"アーカイブから議員情報を補完: {filled}名")
+        return filled
 
     def ret_ids(self, session=None):
         """各会期での法案をリスト化する"""
@@ -185,7 +246,10 @@ class ScrapingConcillors:
                     name = name_span.get_text().replace('\u3000', '').replace(' ', '').replace('　', '')
 
                     if name not in self.CVL_concillors:
-                        self.CVL_concillors[name] = {'sect': current_party, 'url': '', 'change': False}
+                        self.CVL_concillors[name] = {
+                            'sect': current_party, 'url': '', 'district': '', 'term': '',
+                            'change': False, 'source': 'missing', 'source_url': '', 'fetched_at': '',
+                        }
                     else:
                         if self.CVL_concillors[name]['sect'] != current_party:
                             self.CVL_concillors[name]['change'] = True
@@ -205,20 +269,30 @@ class ScrapingConcillors:
         return soup_votes
 
     def build_table(self):
-        """CVL_bills と CVL_votes から二重リスト形式のテーブルを生成する"""
+        """
+        CVL_bills と CVL_votes から二重リスト形式のテーブルを生成する。
+
+        列構成（INFO_COLS = 9）:
+          1: 議員名 / 2: 政党/会派 / 3: 選挙区 / 4: 任期満了 / 5: 情報URL
+          6: 会派変更 / 7: 欠席率 / 8: 議員情報の出典(official/archive/missing) / 9: 出典URL
+        """
         bill_ids = [id for id, v in self.CVL_bills.items() if v.get('vote_type') == '記名投票']
         member_names = list(self.CVL_votes.keys())
         absence = self.calc_absence_rate()
 
-        row1 = ["", "", "", "", "", "", ""] + bill_ids
-        row2 = ["", "", "", "", "", "", ""] + [self.CVL_bills[id]['name'] for id in bill_ids]
-        row3 = ["", "", "", "", "", "", ""] + [self.CVL_bills[id]['date'] for id in bill_ids]
-        row4 = ["議員名", "政党/会派", "選挙区", "任期満了", "情報URL", "会派変更", "欠席率"] + \
+        row1 = ["", "", "", "", "", "", "", "", ""] + bill_ids
+        row2 = ["", "", "", "", "", "", "", "", ""] + [self.CVL_bills[id]['name'] for id in bill_ids]
+        row3 = ["", "", "", "", "", "", "", "", ""] + [self.CVL_bills[id]['date'] for id in bill_ids]
+        row4 = ["議員名", "政党/会派", "選挙区", "任期満了", "情報URL",
+                "会派変更", "欠席率", "情報出典", "出典URL"] + \
                [self.CVL_bills[id]['url'] for id in bill_ids]
 
         member_rows = []
         for name in member_names:
-            info = self.CVL_concillors.get(name, {'sect': '', 'url': '', 'district': '', 'term': '', 'change': False})
+            info = self.CVL_concillors.get(name, {
+                'sect': '', 'url': '', 'district': '', 'term': '', 'change': False,
+                'source': 'missing', 'source_url': '',
+            })
             ab = absence.get(name, {'rate': ''})
             row = [
                 name,
@@ -228,6 +302,8 @@ class ScrapingConcillors:
                 info.get('url', ''),
                 str(info.get('change', False)),
                 f"{ab['rate']*100:.1f}%" if isinstance(ab.get('rate'), float) else '',
+                info.get('source', 'missing'),
+                info.get('source_url', ''),
             ]
             for id in bill_ids:
                 row.append(self.CVL_votes[name].get(id, ""))
@@ -245,8 +321,10 @@ class ScrapingConcillors:
 
     def calc_absence_rate(self):
         """
-        議員ごとの欠席率（投票なし率）を計算する
-        戻り値: {議員名: {'total': 総投票数, 'absent': 投票なし数, 'rate': 欠席率}}
+        議員ごとの欠席率（投票なし率）を計算する。
+        ※ 公式サイトでは「投票なし」が欠席・棄権・議長職等のいずれかを区別せずに記録されているため、
+          この値は厳密な欠席率ではなく「投票なし率」である点に留意。
+        戻り値: {議員名: {'total': 総投票数, 'absent': 投票なし数, 'rate': 投票なし率}}
         """
         bill_ids = [id for id, v in self.CVL_bills.items() if v.get('vote_type') == '記名投票']
         result = {}
@@ -267,3 +345,10 @@ class ScrapingConcillors:
         """政党/会派名で議員を検索する（部分一致）"""
         return {name: info for name, info in self.CVL_concillors.items()
                 if sect in info.get('sect', '')}
+
+    def export_concillors(self):
+        """
+        CVL_concillors をそのまま JSON 保存用の辞書として返す。
+        （members_XXX.json の保存に使う）
+        """
+        return self.CVL_concillors
