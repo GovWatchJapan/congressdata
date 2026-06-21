@@ -111,6 +111,26 @@ def save_members_json(sc, session_num):
     print(f"  議員情報保存: {path}")
 
 
+def has_unapplied_archive_url(session_num, archive_urls):
+    """
+    config/archive_urls.json に登録されたURLが、
+    まだ data/members_XXX.json に取り込まれていない（未適用）かどうかを判定する。
+
+    判定方法：登録URLが既存スナップショットのどの議員の source_url にも
+    含まれていなければ「未適用」とみなす。
+    """
+    url = archive_urls.get(str(session_num))
+    if not url:
+        return False
+
+    existing_members = load_members_json(session_num)
+    if not existing_members:
+        return True  # スナップショット自体がまだない → 適用すべき
+
+    applied_urls = {info.get('source_url', '') for info in existing_members.values()}
+    return url not in applied_urls
+
+
 # ── 投票データ（votes_XXX.csv）の保存 ─────────────
 def save_votes_csv(sc, session_num):
     """
@@ -150,6 +170,25 @@ def save_votes_csv(sc, session_num):
     sc.table_to_csv(table, filepath)
 
 
+# ── 完結済み会期の議員情報のみ再補完するパス ─────
+def refresh_members_only(num, archive_urls):
+    """
+    投票データは再取得せず、既存の members_XXX.json に
+    アーカイブURLからの議員情報だけを補完して保存し直す。
+    完結済み会期に新しいアーカイブURLが追記されたときに使う軽量パス。
+    """
+    existing_members = load_members_json(num) or {}
+
+    sc = ScrapingConcillors()
+    sc.CVL_concillors = dict(existing_members)  # 既存スナップショットを引き継ぐ
+
+    url = archive_urls[str(num)]
+    print(f"  [軽量補完] アーカイブURLから議員情報のみ再取得: {url}")
+    sc.ret_concillors(url=url, source="archive")
+
+    save_members_json(sc, num)
+
+
 # ── メイン ────────────────────────────────────────
 def run():
     sessions = get_target_sessions()
@@ -164,9 +203,13 @@ def run():
 
         print(f"\n===== 第{num}回 (終了済み:{is_closed}) =====")
 
-        # 終了済み＋CSVあり → スキップ
+        # 終了済み＋CSVあり
         if is_closed and os.path.exists(votes_path):
-            print("  スキップ（完結済みCSVあり）")
+            if has_unapplied_archive_url(num, archive_urls):
+                print("  完結済みだが未適用のアーカイブURLあり → 議員情報のみ再補完")
+                refresh_members_only(num, archive_urls)
+            else:
+                print("  スキップ（完結済みCSVあり・アーカイブ適用済み）")
             continue
 
         sc = ScrapingConcillors()
