@@ -93,8 +93,12 @@ def members_json_path(session_num):
     return os.path.join(DATA_DIR, f"members_{session_num}.json")
 
 
+def members_update_log_path(session_num, date_str):
+    return os.path.join(DATA_DIR, f"members_{session_num}_update_{date_str}.json")
+
+
 def load_members_json(session_num):
-    """既存の members_XXX.json を読み込む。なければ None。"""
+    """既存の members_XXX.json（最新マスター）を読み込む。なければ None。"""
     path = members_json_path(session_num)
     if not os.path.exists(path):
         return None
@@ -102,13 +106,59 @@ def load_members_json(session_num):
         return json.load(f)
 
 
+# 変更検出の対象とするフィールド
+DIFF_FIELDS = ('sect', 'district', 'term', 'url')
+
+
+def diff_members(old_members, new_members):
+    """
+    既存マスター(old_members)と新たに取得した情報(new_members)を比較し、
+    DIFF_FIELDS のいずれかが変化した既存議員のみを {議員名: {before, after}} で返す。
+    新規に登場した議員（old_membersに存在しない）は「変更」には含めない。
+    """
+    changes = {}
+    for name, new_info in new_members.items():
+        old_info = old_members.get(name)
+        if old_info is None:
+            continue  # 新規登場議員は変更ログには含めない（マスターには追加される）
+
+        old_subset = {k: old_info.get(k, '') for k in DIFF_FIELDS}
+        new_subset = {k: new_info.get(k, '') for k in DIFF_FIELDS}
+        if old_subset != new_subset:
+            changes[name] = {'before': old_subset, 'after': new_subset}
+    return changes
+
+
 def save_members_json(sc, session_num):
-    """CVL_concillors を members_XXX.json として保存する"""
+    """
+    CVL_concillors を members_XXX.json（最新マスター）として保存する。
+    既存マスターと比較し、sect/district/term/url のいずれかが変化した議員がいれば、
+    その変化内容を members_XXX_update_YYYYMMDD.json として別途記録する。
+    新規登場した議員は変更ログに含めず、マスターにそのまま追加される。
+    """
     os.makedirs(DATA_DIR, exist_ok=True)
     path = members_json_path(session_num)
+    new_members = sc.export_concillors()
+
+    old_members = load_members_json(session_num)
+    if old_members:
+        changes = diff_members(old_members, new_members)
+        if changes:
+            date_str = datetime.date.today().strftime("%Y%m%d")
+            log_path = members_update_log_path(session_num, date_str)
+            log_data = {
+                '_detected_at': sc.today,
+                '_compared_against': os.path.basename(path),
+                '_changed_count': len(changes),
+                'changes': changes,
+            }
+            with open(log_path, 'w', encoding='utf-8') as f:
+                json.dump(log_data, f, ensure_ascii=False, indent=2)
+            print(f"  議員情報の変更を検出: {len(changes)}名 → {log_path}")
+
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(sc.export_concillors(), f, ensure_ascii=False, indent=2)
-    print(f"  議員情報保存: {path}")
+        json.dump(new_members, f, ensure_ascii=False, indent=2)
+    print(f"  議員情報保存（マスター）: {path}")
 
 
 def has_unapplied_archive_url(session_num, archive_urls):
