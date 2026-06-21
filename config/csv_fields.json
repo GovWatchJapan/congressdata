@@ -1,0 +1,12 @@
+{
+  "_comment": "votes_*.csv に書き込む議員マスター（members_*.json）由来の項目を、列の並び順で指定します。ここに書いたキーの順番どおりに、投票ページ由来の列（議員名・会派・会派変更履歴・投票なし率）の後ろに列が追加されます。members側に項目が増えても、ここに追記しない限りCSVには出力されません。",
+  "_available_example": "members_*.json の代表的なキー: district, term, url, source, source_url, fetched_at",
+
+  "fields": [
+    "district",
+    "term",
+    "url",
+    "source",
+    "source_url"
+  ]
+}

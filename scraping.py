@@ -26,6 +26,7 @@ class ScrapingConcillors:
         self.CVL_bills = {}
         self.CVL_votes = {}
         self.CVL_concillors = {}
+        self._sect_history = {}  # {議員名: [(法案ID, 日付, 会派表記), ...]}（投票ページ掲載順）
 
     def input_CVL_session(self, session):
         """会期番号を指定する"""
@@ -105,7 +106,7 @@ class ScrapingConcillors:
                 'url':        profile_url,
                 'district':   district,
                 'term':       term,
-                'change':     False,
+                'change':     '',
                 'source':     source,
                 'source_url': target_url,
                 'fetched_at': fetched_at,
@@ -148,7 +149,7 @@ class ScrapingConcillors:
                 'url':        archived.get('url', ''),
                 'district':   archived.get('district', ''),
                 'term':       archived.get('term', ''),
-                'change':     current.get('change', False) if current else False,
+                'change':     current.get('change', '') if current else '',
                 'source':     'archive',
                 'source_url': archived.get('source_url', ''),
                 'fetched_at': archived.get('fetched_at', ''),
@@ -195,6 +196,44 @@ class ScrapingConcillors:
             for i, bill in enumerate(bills)
         }
 
+    def _wareki_sort_key(self, wareki_str):
+        """
+        和暦の日付文字列を時系列ソート用のキー(タプル)に変換する。
+        変換できない場合は文字列をそのまま返す（並び順は崩れるが処理は継続する）。
+        """
+        wareki_map = {'令和': 2018, '平成': 1988, '昭和': 1925}
+        for era, base in wareki_map.items():
+            if era in wareki_str:
+                m = re.search(r'(\d+)年(\d+)月(\d+)日', wareki_str)
+                if m:
+                    return (base + int(m.group(1)), int(m.group(2)), int(m.group(3)))
+        return (0, 0, 0)
+
+    def _finalize_sect_change_history(self):
+        """
+        ret_votes() で蓄積した _sect_history から、議員ごとに会派表記が
+        実際に変化したタイミングだけを抜き出し、CVL_concillors[name]['change'] に
+        "日付: from→to, 日付: from→to" 形式の文字列として格納する。
+        変化がなければ空文字のままにする。
+        """
+        for name, history in self._sect_history.items():
+            # 日付昇順（古い→新しい）に並べ替える
+            sorted_history = sorted(history, key=lambda h: self._wareki_sort_key(h[1]))
+
+            changes = []
+            prev_sect = None
+            for _id, date, sect in sorted_history:
+                if prev_sect is not None and sect != prev_sect:
+                    changes.append(f"{date}: {prev_sect}→{sect}")
+                prev_sect = sect
+
+            if name in self.CVL_concillors:
+                self.CVL_concillors[name]['change'] = ", ".join(changes)
+
+            # sect は「最新の表記」を採用する
+            if sorted_history:
+                self.CVL_concillors[name]['sect'] = sorted_history[-1][2]
+
     def bills_dict2list(self):
         """CVL_bills をリスト形式に変換して返す"""
         item_list = list(self.CVL_bills.items())
@@ -215,6 +254,7 @@ class ScrapingConcillors:
             if (i + 1) % 10 == 0:
                 print(f"進捗: {i+1}/{total} 件処理済み")
         print(f"完了: 全{total}件処理済み")
+        self._finalize_sect_change_history()
 
     def ret_votes_id(self, id):
         """指定した法案IDの投票行動を取得する"""
@@ -232,6 +272,7 @@ class ScrapingConcillors:
 
         contents = soup_votes.find(id="ContentsBox")
         current_party = ""
+        bill_date = self.CVL_bills[id].get('date', '')
 
         for tag in contents.children:
             if tag.name == "h4" and tag.get("class") == ["party"]:
@@ -248,11 +289,13 @@ class ScrapingConcillors:
                     if name not in self.CVL_concillors:
                         self.CVL_concillors[name] = {
                             'sect': current_party, 'url': '', 'district': '', 'term': '',
-                            'change': False, 'source': 'missing', 'source_url': '', 'fetched_at': '',
+                            'change': '', 'source': 'missing', 'source_url': '', 'fetched_at': '',
                         }
-                    else:
-                        if self.CVL_concillors[name]['sect'] != current_party:
-                            self.CVL_concillors[name]['change'] = True
+
+                    # 仕組みA：その議員が各法案の投票ページでどの会派と表示されていたかを
+                    # (法案ID, 日付, 会派) のタプルとして蓄積する。
+                    # 会期内の表記変化履歴は ret_votes() 完了後に _finalize_sect_change_history() で確定する。
+                    self._sect_history.setdefault(name, []).append((id, bill_date, current_party))
 
                     if name not in self.CVL_votes:
                         self.CVL_votes[name] = {}
@@ -271,39 +314,32 @@ class ScrapingConcillors:
     def build_table(self):
         """
         CVL_bills と CVL_votes から二重リスト形式のテーブルを生成する。
+        ここで生成するのは「投票ページから直接わかる情報」（第1層）のみ。
+        議員マスター（CVL_concillors）由来のその他項目（選挙区・URL等／第2層）は、
+        呼び出し側（main.py）が config/csv_fields.json の指定に従って後から列を追加する想定。
 
-        列構成（INFO_COLS = 9）:
-          1: 議員名 / 2: 政党/会派 / 3: 選挙区 / 4: 任期満了 / 5: 情報URL
-          6: 会派変更 / 7: 欠席率 / 8: 議員情報の出典(official/archive/missing) / 9: 出典URL
+        列構成（INFO_COLS = 4）:
+          1: 議員名 / 2: 会派（最新表記） / 3: 会派変更履歴 / 4: 投票なし率
         """
         bill_ids = [id for id, v in self.CVL_bills.items() if v.get('vote_type') == '記名投票']
         member_names = list(self.CVL_votes.keys())
         absence = self.calc_absence_rate()
 
-        row1 = ["", "", "", "", "", "", "", "", ""] + bill_ids
-        row2 = ["", "", "", "", "", "", "", "", ""] + [self.CVL_bills[id]['name'] for id in bill_ids]
-        row3 = ["", "", "", "", "", "", "", "", ""] + [self.CVL_bills[id]['date'] for id in bill_ids]
-        row4 = ["議員名", "政党/会派", "選挙区", "任期満了", "情報URL",
-                "会派変更", "欠席率", "情報出典", "出典URL"] + \
+        row1 = ["", "", "", ""] + bill_ids
+        row2 = ["", "", "", ""] + [self.CVL_bills[id]['name'] for id in bill_ids]
+        row3 = ["", "", "", ""] + [self.CVL_bills[id]['date'] for id in bill_ids]
+        row4 = ["議員名", "会派", "会派変更履歴", "投票なし率"] + \
                [self.CVL_bills[id]['url'] for id in bill_ids]
 
         member_rows = []
         for name in member_names:
-            info = self.CVL_concillors.get(name, {
-                'sect': '', 'url': '', 'district': '', 'term': '', 'change': False,
-                'source': 'missing', 'source_url': '',
-            })
+            info = self.CVL_concillors.get(name, {'sect': '', 'change': ''})
             ab = absence.get(name, {'rate': ''})
             row = [
                 name,
                 info.get('sect', ''),
-                info.get('district', ''),
-                info.get('term', ''),
-                info.get('url', ''),
-                str(info.get('change', False)),
+                info.get('change', ''),
                 f"{ab['rate']*100:.1f}%" if isinstance(ab.get('rate'), float) else '',
-                info.get('source', 'missing'),
-                info.get('source_url', ''),
             ]
             for id in bill_ids:
                 row.append(self.CVL_votes[name].get(id, ""))

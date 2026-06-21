@@ -12,11 +12,12 @@ from scraping import ScrapingConcillors
 # ── 定数 ──────────────────────────────────────────
 TARGET_START   = datetime.date(2024, 10, 1)  # ねじれ国会成立以降
 HEADER_ROWS    = 4   # ヘッダー行数（法案ID / 法案名 / 日付 / URL）
-INFO_COLS      = 9   # 議員情報列数（議員名〜出典URL）
+BASE_INFO_COLS = 4   # 第1層（投票ページ由来）の列数：議員名・会派・会派変更履歴・投票なし率
 
-DATA_DIR       = "data"
-CONFIG_DIR     = "config"
+DATA_DIR          = "data"
+CONFIG_DIR        = "config"
 ARCHIVE_URLS_PATH = os.path.join(CONFIG_DIR, "archive_urls.json")
+CSV_FIELDS_PATH   = os.path.join(CONFIG_DIR, "csv_fields.json")
 
 
 # ── 会期リスト取得 ────────────────────────────────
@@ -88,6 +89,67 @@ def load_archive_urls():
     return {k: v for k, v in raw.items() if not k.startswith('_')}
 
 
+# ── CSV第2層（議員マスター参照列）の設定読み込み ──
+def load_csv_fields():
+    """
+    config/csv_fields.json を読み込み、votes_*.csv に追加する
+    members マスター由来の項目名リスト（順序つき）を返す。
+    ファイルがない場合は空リスト（第1層のみ）を返す。
+    """
+    if not os.path.exists(CSV_FIELDS_PATH):
+        return []
+    with open(CSV_FIELDS_PATH, 'r', encoding='utf-8') as f:
+        raw = json.load(f)
+    return raw.get('fields', [])
+
+
+def info_cols_count(csv_fields):
+    """現在の設定における議員情報列の総数（第1層＋第2層）を返す"""
+    return BASE_INFO_COLS + len(csv_fields)
+
+
+def augment_table_with_member_fields(table, sc, csv_fields):
+    """
+    build_table() が返す二重リスト（第1層のみ）に、
+    csv_fields で指定された members マスター由来の項目を列として追加する。
+
+    table: sc.build_table() の戻り値（4行ヘッダー＋議員行、列はBASE_INFO_COLS列＋法案列）
+    csv_fields: 追加する members のキー名リスト（順序つき）。例: ["district", "term", "url"]
+    """
+    if not csv_fields:
+        return table
+
+    # ヘッダー名の日本語対応表（なければキー名をそのまま見出しにする）
+    header_labels = {
+        'district':   '選挙区',
+        'term':       '任期満了',
+        'url':        '情報URL',
+        'source':     '情報出典',
+        'source_url': '出典URL',
+        'fetched_at': '取得日',
+    }
+
+    new_table = []
+    for row_idx, row in enumerate(table):
+        if row_idx < HEADER_ROWS - 1:
+            # 1〜3行目（法案ID/法案名/日付）：第2層部分は空文字
+            insert = [""] * len(csv_fields)
+        elif row_idx == HEADER_ROWS - 1:
+            # 4行目：見出し行
+            insert = [header_labels.get(k, k) for k in csv_fields]
+        else:
+            # 5行目以降：議員ごとのmembers情報
+            name = row[0]
+            info = sc.CVL_concillors.get(name, {})
+            insert = [info.get(k, '') for k in csv_fields]
+
+        # 第1層（BASE_INFO_COLS列）の直後に第2層を挿入し、その後ろに法案列を続ける
+        new_row = row[:BASE_INFO_COLS] + insert + row[BASE_INFO_COLS:]
+        new_table.append(new_row)
+
+    return new_table
+
+
 # ── 議員情報（members_XXX.json）の保存・読み込み ──
 def members_json_path(session_num):
     return os.path.join(DATA_DIR, f"members_{session_num}.json")
@@ -106,8 +168,10 @@ def load_members_json(session_num):
         return json.load(f)
 
 
-# 変更検出の対象とするフィールド
-DIFF_FIELDS = ('sect', 'district', 'term', 'url')
+# 変更検出（仕組みB）の対象とするフィールド。
+# 会派(sect)は仕組みA（scraping.py の change 履歴文字列）で別途管理しているため、
+# ここでの比較対象には含めない。
+DIFF_FIELDS = ('district', 'term', 'url')
 
 
 def diff_members(old_members, new_members):
@@ -132,9 +196,10 @@ def diff_members(old_members, new_members):
 def save_members_json(sc, session_num):
     """
     CVL_concillors を members_XXX.json（最新マスター）として保存する。
-    既存マスターと比較し、sect/district/term/url のいずれかが変化した議員がいれば、
+    既存マスターと比較し、district/term/url のいずれかが変化した議員がいれば、
     その変化内容を members_XXX_update_YYYYMMDD.json として別途記録する。
     新規登場した議員は変更ログに含めず、マスターにそのまま追加される。
+    （会派(sect)の変化は仕組みA：scraping.py の change 履歴文字列で別途管理）
     """
     os.makedirs(DATA_DIR, exist_ok=True)
     path = members_json_path(session_num)
@@ -182,38 +247,66 @@ def has_unapplied_archive_url(session_num, archive_urls):
 
 
 # ── 投票データ（votes_XXX.csv）の保存 ─────────────
-def save_votes_csv(sc, session_num):
+def _detect_info_cols(header_row1):
+    """
+    既存CSVの1行目（法案IDが入る行）を見て、議員情報列が何列あるかを判定する。
+    1行目は議員情報部分が空文字で、法案IDが入る列から非空になる前提。
+    """
+    count = 0
+    for cell in header_row1:
+        if cell != "":
+            break
+        count += 1
+    return count
+
+
+def save_votes_csv(sc, session_num, csv_fields):
     """
     投票データを CSV として保存する。
-    既存CSVがあれば法案列のみ差分マージする（議員情報は最新で上書き）。
+    第1層（投票ページ由来）を build_table() から取得し、
+    csv_fields の指定に従って第2層（members マスター由来）の列を追加してから保存する。
+
+    通常は既存CSVに新規法案列のみ差分マージするが、
+    csv_fields の構成が前回と異なる場合（既存CSVの議員情報列数と一致しない場合）は、
+    部分マージが安全に行えないため、今回取得した全データで上書き保存する。
     """
     os.makedirs(DATA_DIR, exist_ok=True)
     filepath = os.path.join(DATA_DIR, f"votes_{session_num}.csv")
 
-    new_table = sc.build_table()
+    base_table = sc.build_table()
+    new_table = augment_table_with_member_fields(base_table, sc, csv_fields)
+    new_info_cols = info_cols_count(csv_fields)
 
     if os.path.exists(filepath):
         import csv
         with open(filepath, 'r', encoding='utf-8-sig') as f:
             existing_table = list(csv.reader(f))
 
-        existing_ids = existing_table[0][INFO_COLS:]
-        new_ids = new_table[0][INFO_COLS:]
-        add_ids = [id for id in new_ids if id not in existing_ids]
+        existing_info_cols = _detect_info_cols(existing_table[0])
 
-        if not add_ids:
-            print(f"  CSV更新不要（新規法案なし）: {filepath}")
-            return
+        if existing_info_cols != new_info_cols:
+            print(f"  csv_fields の構成変更を検出（旧:{existing_info_cols}列 → 新:{new_info_cols}列）。"
+                  f"このファイルは全件再取得が必要なため、全会期データの再取得後にのみ正しく更新されます。"
+                  f"今回は新しい列構成で取得済みデータのみを書き込みます。")
+            table = new_table
+        else:
+            existing_ids = existing_table[0][existing_info_cols:]
+            new_ids = new_table[0][new_info_cols:]
+            add_ids = [id for id in new_ids if id not in existing_ids]
 
-        add_col_idx = [new_table[0].index(id) for id in add_ids]
-        merged = []
-        for i, row in enumerate(existing_table):
-            if i < len(new_table):
-                add_cols = [new_table[i][j] for j in add_col_idx]
-            else:
-                add_cols = [""] * len(add_ids)
-            merged.append(row + add_cols)
-        table = merged
+            if not add_ids:
+                print(f"  CSV更新不要（新規法案なし）: {filepath}")
+                return
+
+            add_col_idx = [new_table[0].index(id) for id in add_ids]
+            merged = []
+            for i, row in enumerate(existing_table):
+                if i < len(new_table):
+                    add_cols = [new_table[i][j] for j in add_col_idx]
+                else:
+                    add_cols = [""] * len(add_ids)
+                merged.append(row + add_cols)
+            table = merged
     else:
         table = new_table
 
@@ -243,8 +336,10 @@ def refresh_members_only(num, archive_urls):
 def run():
     sessions = get_target_sessions()
     archive_urls = load_archive_urls()
+    csv_fields = load_csv_fields()
     print(f"対象会期: {[s['number'] for s in sessions]}")
     print(f"アーカイブURL登録済み会期: {list(archive_urls.keys())}")
+    print(f"CSV第2層フィールド: {csv_fields}")
 
     for session in sessions:
         num       = session['number']
@@ -264,7 +359,7 @@ def run():
 
         sc = ScrapingConcillors()
         sc.input_CVL_session(num)
-        sc.ret_CVL()  # 法案取得 → 投票取得 → 議員情報取得（公式）まで一括実行
+        sc.ret_CVL()  # 法案取得 → 投票取得（会派変更履歴の確定含む） → 議員情報取得（公式）まで一括実行
 
         bill_ids = [id for id, v in sc.CVL_bills.items() if v.get('vote_type') == '記名投票']
         if not bill_ids:
@@ -282,7 +377,7 @@ def run():
             sc.ret_concillors(url=archive_urls[str(num)], source="archive")
 
         save_members_json(sc, num)
-        save_votes_csv(sc, num)
+        save_votes_csv(sc, num, csv_fields)
 
     print("\n===== 全会期 処理完了 =====")
 

@@ -26,7 +26,8 @@ congressdata/
 ├── main.py                      # メイン実行スクリプト（差分更新・補完ロジック）
 ├── requirements.txt             # 依存ライブラリ
 ├── config/
-│   └── archive_urls.json        # 【手動編集】会期ごとのアーカイブURL登録ファイル
+│   ├── archive_urls.json        # 【手動編集】会期ごとのアーカイブURL登録ファイル
+│   └── csv_fields.json          # 【手動編集】votes_*.csv に含める議員マスター項目の指定
 ├── data/                        # 【自動生成】出力先
 │   ├── votes_214.csv                      # 第214回国会の投票データ
 │   ├── members_214.json                   # 第214回国会の議員情報マスター（最新状態）
@@ -47,28 +48,32 @@ congressdata/
 
 ### 投票データ（`data/votes_{会期番号}.csv`）
 
-会期ごとに1ファイル。スプレッドシートと同様の構造を持つ二重リストです。
+会期ごとに1ファイル。列は「投票ページから直接わかる情報（第1層）」と「議員マスターから補足する情報（第2層）」に分かれています。
 
 | 行 | 内容 |
 |----|------|
 | 1行目 | 法案ID（例：`217-0620-v001`） |
 | 2行目 | 法案名 |
 | 3行目 | 投票日 |
-| 4行目 | 投票結果ページURL / 議員情報ラベル |
-| 5行目以降 | 議員ごとの投票行動 |
+| 4行目 | 投票結果ページURL / 列見出し |
+| 5行目以降 | 議員ごとの情報・投票行動 |
+
+**第1層（投票ページ由来。常に固定の4列）**
 
 | 列 | 内容 |
 |----|------|
 | 1列目 | 議員名 |
-| 2列目 | 政党/会派 |
-| 3列目 | 選挙区 |
-| 4列目 | 任期満了日 |
-| 5列目 | プロフィールURL |
-| 6列目 | 会派変更フラグ（True/False） |
-| 7列目 | 投票なし率（いわゆる「欠席率」。下記の注意点参照） |
-| 8列目 | 議員情報の出典（`official` / `archive` / `missing`） |
-| 9列目 | 出典元URL |
-| 10列目以降 | 各法案への投票行動（賛成 / 反対 / 投票なし / 空白=起立採決） |
+| 2列目 | 会派（その会期で最後に確認された表記） |
+| 3列目 | 会派変更履歴。例：`令和7年6月20日: 自由民主党→自由民主党・無所属の会`。複数回変化した場合はカンマで連結。変化がなければ空文字 |
+| 4列目 | 投票なし率（いわゆる「欠席率」。下記の注意点参照） |
+
+**第2層（議員マスター由来。`config/csv_fields.json` で指定した項目が、指定した順番で5列目以降に挿入される）**
+
+`config/csv_fields.json` を編集することで、`members_*.json` のどの項目を CSV に含めるか・何列目に置くかを後から自由に変更できます。デフォルトでは選挙区・任期満了・URL・出典・出典URLの5項目を出力する設定にしています。
+
+第2層の列の後ろに、各法案への投票行動（賛成 / 反対 / 投票なし / 空白=起立採決）が続きます。
+
+> **注意**：`config/csv_fields.json` の項目構成を変更すると、既存CSVとの列数が合わなくなるため、その会期は次回実行時に全データが再取得され、CSVが新しい列構成で上書きされます（進行中会期の場合、最新実行時点で取得できた法案のみのCSVになります。過去の法案データを保持したい場合は構成変更前にバックアップを推奨します）。
 
 ### 議員情報マスター（`data/members_{会期番号}.json`）
 
@@ -81,7 +86,7 @@ congressdata/
     "url": "https://www.sangiin.go.jp/.../profile/....htm",
     "district": "比例",
     "term": "令和10年7月25日",
-    "change": false,
+    "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/217/giin.htm",
     "fetched_at": "2026/6/16"
@@ -91,13 +96,17 @@ congressdata/
 
 | キー | 内容 |
 |------|------|
+| `sect` | 会派。投票ページの表記をもとに、その会期で最後に確認された値が入る |
+| `change` | 会期内で会派表記が変化した履歴の文字列（CSVの3列目と同じ値）。変化がなければ空文字 |
 | `source` | `official`（公式サイトから取得）/ `archive`（アーカイブから取得・補完）/ `missing`（どこからも取得できず投票データのみ判明） |
 | `source_url` | 実際に取得したページのURL |
 | `fetched_at` | 取得日（`self.today` 形式） |
 
 ### 議員情報の変更ログ（`data/members_{会期番号}_update_{YYYYMMDD}.json`）
 
-既存マスターと比較して `sect`・`district`・`term`・`url` のいずれかが変化した議員がいた場合のみ生成される差分ファイルです。変化がなければファイルは作られません。新規登場した議員（マスターに存在しなかった議員）は「変更」ではなく「追加」として扱われ、このログには含まれません。
+既存マスターと比較して `district`・`term`・`url` のいずれかが変化した議員がいた場合のみ生成される差分ファイルです。変化がなければファイルは作られません。新規登場した議員（マスターに存在しなかった議員）は「変更」ではなく「追加」として扱われ、このログには含まれません。
+
+会派（`sect`）の変化はこの仕組みとは別に、`members_*.json` の `change` フィールド（投票ページの表記推移をもとにした履歴文字列）で管理されています。
 
 ```json
 {
@@ -105,13 +114,33 @@ congressdata/
   "_compared_against": "members_217.json",
   "_changed_count": 1,
   "changes": {
-    "橋本聖子": {
-      "before": {"sect": "自由民主党", "district": "比例", "term": "令和10年7月25日", "url": "..."},
-      "after":  {"sect": "自由民主党・無所属の会", "district": "比例", "term": "令和10年7月25日", "url": "..."}
+    "○○太郎": {
+      "before": {"district": "比例", "term": "令和10年7月25日", "url": "..."},
+      "after":  {"district": "東京", "term": "令和10年7月25日", "url": "..."}
     }
   }
 }
 ```
+
+---
+
+### CSV第2層の項目を指定する（`config/csv_fields.json`）
+
+`votes_*.csv` に追加する議員マスター項目を、順番つきで指定します。
+
+```json
+{
+  "fields": [
+    "district",
+    "term",
+    "url",
+    "source",
+    "source_url"
+  ]
+}
+```
+
+指定できる項目名は `members_*.json` のキーと同じです（`district`・`term`・`url`・`source`・`source_url`・`fetched_at` など）。`members_*.json` 側に項目が増えても、ここに追記しない限り CSV には反映されません。配列の順番がそのまま列の並び順になります。
 
 ---
 
@@ -181,12 +210,14 @@ Wayback Machine の検索・スクレイピングは応答が遅くレート制�
 |------|------|
 | `get_target_sessions()` | 参議院サイトから会期一覧を取得し、対象期間以降の会期を返す |
 | `load_archive_urls()` | `config/archive_urls.json` を読み込む |
+| `load_csv_fields()` | `config/csv_fields.json` を読み込み、CSV第2層に出力する項目名リストを返す |
+| `augment_table_with_member_fields(table, sc, csv_fields)` | `build_table()` の結果（第1層）に、議員マスター由来の列（第2層）を追加する |
 | `load_members_json(num)` | `members_XXX.json`（マスター）を読み込む |
-| `diff_members(old, new)` | 既存マスターと新データを比較し、変更があった議員を抽出する |
+| `diff_members(old, new)` | 既存マスターと新データを比較し、`district`・`term`・`url` の変更があった議員を抽出する |
 | `save_members_json(sc, num)` | マスターを保存し、変更があれば `members_XXX_update_YYYYMMDD.json` を生成する |
 | `has_unapplied_archive_url(num, archive_urls)` | アーカイブURLが既存マスターに未適用かどうかを判定する |
 | `refresh_members_only(num, archive_urls)` | 完結済み会期について、投票データは取得せず議員情報のみアーカイブから再補完する |
-| `save_votes_csv(sc, num)` | 投票データを CSV として保存する（既存があれば法案列を差分マージ） |
+| `save_votes_csv(sc, num, csv_fields)` | 投票データを CSV として保存する（既存があれば法案列を差分マージ。列構成が変わった場合は全件上書き） |
 
 ---
 
@@ -203,11 +234,11 @@ Wayback Machine の検索・スクレイピングは応答が遅くレート制�
 | `input_CVL_session(session)` | 対象の会期番号を指定する（例：`217`） |
 | `ret_CVL()` | 指定会期の法案・投票・議員情報（公式サイト分）を一括取得する |
 | `ret_ids()` | 法案一覧を取得し `CVL_bills` に格納する |
-| `ret_votes()` | 全法案の投票行動を取得し `CVL_votes` に格納する |
-| `ret_votes_id(id)` | 指定法案IDの投票行動を取得する |
+| `ret_votes()` | 全法案の投票行動を取得し `CVL_votes` に格納したうえで、会派表記の変化履歴を確定する |
+| `ret_votes_id(id)` | 指定法案IDの投票行動を取得し、その時点の会派表記を履歴に記録する |
 | `ret_concillors(url=None, source="official")` | 議員一覧ページから議員情報を取得する。`url` を渡せばアーカイブページからも取得可能 |
 | `fill_missing_concillors_from_archive(archive_members)` | 取得できなかった議員情報を、過去のスナップショット辞書から補完する |
-| `build_table()` | `CVL_bills` と `CVL_votes` から二重リスト形式のテーブルを生成する |
+| `build_table()` | `CVL_bills` と `CVL_votes` から、投票ページ由来の情報（議員名・会派・会派変更履歴・投票なし率）のみを含む二重リストを生成する。議員マスター由来の項目は含まない（`main.py` 側で付加する） |
 | `table_to_csv(table, filepath)` | テーブルを CSV ファイルに出力する |
 | `export_concillors()` | `CVL_concillors` をそのまま返す（JSON保存用） |
 | `calc_absence_rate()` | 議員ごとの「投票なし率」を計算する |
@@ -220,7 +251,7 @@ Wayback Machine の検索・スクレイピングは応答が遅くレート制�
 |------------|-----|------|
 | `CVL_bills` | `dict` | 法案情報。`{法案ID: {name, date, url, vote_type}}` |
 | `CVL_votes` | `dict` | 投票行動。`{議員名: {法案ID: "賛成"/"反対"/"投票なし"}}` |
-| `CVL_concillors` | `dict` | 議員情報。`{議員名: {sect, district, term, url, change, source, source_url, fetched_at}}` |
+| `CVL_concillors` | `dict` | 議員情報。`{議員名: {sect, district, term, url, change, source, source_url, fetched_at}}`。`change` は会期内の会派表記変化の履歴文字列 |
 
 #### 使用例
 
@@ -234,6 +265,12 @@ sc.ret_CVL()               # 法案・投票・議員情報（公式）を一括
 # 投票データ確認
 print(sc.CVL_votes["山添拓"])
 # → {'217-0620-v001': '反対', '217-0618-v001': '反対', ...}
+
+# 会期内で会派表記が変化した議員を確認
+for name, info in sc.CVL_concillors.items():
+    if info.get('change'):
+        print(f"{name}: {info['change']}")
+# → 橋本聖子: 令和7年6月20日: 自由民主党→自由民主党・無所属の会
 
 # 議員情報が取得できなかった議員を、過去のJSONから補完
 import json
@@ -285,7 +322,9 @@ python main.py
 - **「投票なし率」について**：参議院公式サイトの「投票なし」表示を集計したものです。欠席・棄権・議長職等のいずれかを区別できないため、厳密な「欠席率」ではない点に注意してください
 - **議員情報の欠落**：公式サイトの議員一覧ページが消失している会期（2026年6月時点では215回以前）は、過去の自前データまたは `config/archive_urls.json` 経由のアーカイブからの補完に依存します。どちらにもデータがない議員は `source: "missing"` のまま空欄になります
 - **アーカイブURLの登録は手動運用**：Wayback Machine への自動探索は応答速度・レート制限の観点から行っていません
-- **変更ログの比較対象**：議員情報の変更検出は `sect`・`district`・`term`・`url` の4項目のみを対象としています。これら以外の項目（`change` フラグ等）の変化は検出されません
+- **会派の変化検出（仕組みA）**：`change` 履歴文字列は、同一会期内で投票ページに表示された会派表記が法案間で変わったタイミングを検出するものです。法案の日付（和暦）でソートして比較しているため、日付の取得・パースに失敗した法案がある場合は履歴の順序が崩れる可能性があります
+- **その他項目の変化検出（仕組みB）**：`district`・`term`・`url` の変化検出は、実行タイミングが異なる2回のスクレイピング結果を比較するものです。会派(`sect`)はこの比較対象に含めていません（仕組みAで別途管理するため）
+- **`csv_fields.json` 変更時の挙動**：項目構成を変更すると既存CSVと列数が合わなくなるため、その会期は新しい列構成で全件上書きされます。進行中会期で構成変更すると、その時点で取得できた法案のみのCSVになり、過去の法案列が失われる場合があります
 
 ---
 
