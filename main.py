@@ -75,6 +75,26 @@ def get_target_sessions():
     return sorted(sessions, key=lambda s: s['number'])
 
 
+def get_latest_session_number():
+    """
+    参議院サイトの touhyoulist.html に掲載されている会期番号のうち、
+    最大のものを返す（TARGET_START による絞り込みは行わない）。
+    取得できなければ None を返す。
+    """
+    url = "https://www.sangiin.go.jp/japanese/touhyoulist/touhyoulist.html"
+    page = requests.get(url)
+    soup = BeautifulSoup(page.content.decode("utf-8", "ignore"), "html.parser")
+
+    numbers = []
+    links = soup.find_all(href=re.compile(r'/\d+/vote_ind\.htm'))
+    for link in links:
+        m_num = re.search(r'第(\d+)回', link.text)
+        if m_num:
+            numbers.append(int(m_num.group(1)))
+
+    return max(numbers) if numbers else None
+
+
 # ── アーカイブURL設定の読み込み ───────────────────
 def load_archive_urls():
     """
@@ -332,6 +352,70 @@ def refresh_members_only(num, archive_urls):
     save_members_json(sc, num)
 
 
+# ── 過去会期の議員情報を遡って取得するバックフィル処理 ──
+MAX_CONSECUTIVE_SKIPS = 7  # この回数連続でスキップしたら遡り処理を終了する
+
+
+def backfill_members(start_number=None):
+    """
+    会期番号を1つずつ遡りながら、公式サイトの議員一覧ページ（giin.htm）から
+    members_{会期番号}.json を生成する。
+
+    各会期について：
+      - 既に members_{会期番号}.json が存在する → スキップ（連続スキップ数を加算）
+      - 公式サイトに議員一覧が存在しない（404 やテーブル不在） → スキップ（連続スキップ数を加算）
+      - 取得できた → members_{会期番号}.json を保存し、連続スキップ数をリセット
+
+    連続スキップ数が MAX_CONSECUTIVE_SKIPS に達したら遡り処理を終了する。
+    （初回実行後は大半が「既存ファイルあり」でスキップされるため、軽量にすぐ終了する）
+
+    start_number: 遡り処理の開始会期番号。省略時は touhyoulist.html 上の最大会期番号を使う。
+    """
+    if start_number is None:
+        start_number = get_latest_session_number()
+        if start_number is None:
+            print("[backfill] 最新会期番号が取得できなかったため、バックフィルをスキップします")
+            return
+
+    print(f"\n===== 議員情報バックフィル開始（第{start_number}回から遡り）=====")
+
+    consecutive_skips = 0
+    num = start_number
+
+    while consecutive_skips < MAX_CONSECUTIVE_SKIPS:
+        path = members_json_path(num)
+
+        if os.path.exists(path):
+            print(f"[backfill] 第{num}回: 既存ファイルあり → スキップ")
+            consecutive_skips += 1
+            num -= 1
+            continue
+
+        url = f"https://www.sangiin.go.jp/japanese/joho1/kousei/giin/{num}/giin.htm"
+        sc = ScrapingConcillors()
+
+        try:
+            found = sc.ret_concillors(url=url, source="official")
+        except requests.exceptions.RequestException as e:
+            print(f"[backfill] 第{num}回: アクセス失敗（{e}） → スキップ")
+            consecutive_skips += 1
+            num -= 1
+            continue
+
+        if not found:
+            print(f"[backfill] 第{num}回: 議員一覧が見つからない（not found 等） → スキップ")
+            consecutive_skips += 1
+            num -= 1
+            continue
+
+        save_members_json(sc, num)
+        print(f"[backfill] 第{num}回: 議員情報を新規取得 → {path}")
+        consecutive_skips = 0
+        num -= 1
+
+    print(f"===== 議員情報バックフィル終了（第{num + 1}回で{MAX_CONSECUTIVE_SKIPS}連続スキップ） =====")
+
+
 # ── メイン ────────────────────────────────────────
 def run():
     sessions = get_target_sessions()
@@ -380,6 +464,8 @@ def run():
         save_votes_csv(sc, num, csv_fields)
 
     print("\n===== 全会期 処理完了 =====")
+
+    backfill_members()
 
 
 if __name__ == "__main__":
