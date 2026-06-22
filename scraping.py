@@ -27,6 +27,7 @@ class ScrapingConcillors:
         self.CVL_votes = {}
         self.CVL_concillors = {}
         self._sect_history = {}  # {議員名: [(法案ID, 日付, 会派表記), ...]}（投票ページ掲載順）
+        self.last_archive_names = []  # 直近の ret_concillors(source="archive") で処理した議員名
 
     def input_CVL_session(self, session):
         """会期番号を指定する"""
@@ -62,6 +63,8 @@ class ScrapingConcillors:
              Wayback Machine等のアーカイブURLを渡すことで過去データの取得にも使える。
         source: 取得元の種別。"official"（公式サイト）または "archive"（アーカイブ）。
                 CVL_concillors の各議員情報に記録される。
+                source="archive" で処理した議員名は self.last_archive_names に記録される
+                （members_*_archive.json の構築に使う）。
         """
         target_url = url or self.CVL_session['url_concillors']
         request_page = requests.get(target_url)
@@ -75,6 +78,7 @@ class ScrapingConcillors:
         giin_table = tables[1]
         fetched_at = self.today
         found_any = False
+        archive_names = []
 
         for tr in giin_table.find_all("tr"):
             tds = tr.find_all("td")
@@ -123,6 +127,10 @@ class ScrapingConcillors:
             else:
                 self.CVL_concillors[name] = info
 
+            if source == "archive":
+                archive_names.append(name)
+
+        self.last_archive_names = archive_names
         print(f"議員情報取得完了（source={source}）: {len(self.CVL_concillors)}名")
         return found_any
 
@@ -132,8 +140,11 @@ class ScrapingConcillors:
 
         archive_members: {議員名: {sect, url, district, term, source, source_url, fetched_at, ...}}
                           load_members_json() 等で読み込んだ辞書を渡す。
+
+        戻り値: 実際に補完を行った議員名のリスト（呼び出し側で members_*_archive.json を
+                構築する際に、CVL_concillors のうちどの議員がアーカイブ由来かを特定するために使う）
         """
-        filled = 0
+        filled_names = []
         for name in list(self.CVL_votes.keys()):
             current = self.CVL_concillors.get(name)
             has_url = current and current.get('url')
@@ -154,11 +165,11 @@ class ScrapingConcillors:
                 'source_url': archived.get('source_url', ''),
                 'fetched_at': archived.get('fetched_at', ''),
             }
-            filled += 1
+            filled_names.append(name)
 
-        if filled:
-            print(f"アーカイブから議員情報を補完: {filled}名")
-        return filled
+        if filled_names:
+            print(f"アーカイブから議員情報を補完: {len(filled_names)}名")
+        return filled_names
 
     def ret_ids(self, session=None):
         """各会期での法案をリスト化する"""

@@ -128,6 +128,17 @@ def info_cols_count(csv_fields):
     return BASE_INFO_COLS + len(csv_fields)
 
 
+# members マスターのキー ←→ CSV見出しの対応表（augment / fill 共通で使用）
+MEMBER_FIELD_LABELS = {
+    'district':   '選挙区',
+    'term':       '任期満了',
+    'url':        '情報URL',
+    'source':     '情報出典',
+    'source_url': '出典URL',
+    'fetched_at': '取得日',
+}
+
+
 def augment_table_with_member_fields(table, sc, csv_fields):
     """
     build_table() が返す二重リスト（第1層のみ）に、
@@ -139,16 +150,6 @@ def augment_table_with_member_fields(table, sc, csv_fields):
     if not csv_fields:
         return table
 
-    # ヘッダー名の日本語対応表（なければキー名をそのまま見出しにする）
-    header_labels = {
-        'district':   '選挙区',
-        'term':       '任期満了',
-        'url':        '情報URL',
-        'source':     '情報出典',
-        'source_url': '出典URL',
-        'fetched_at': '取得日',
-    }
-
     new_table = []
     for row_idx, row in enumerate(table):
         if row_idx < HEADER_ROWS - 1:
@@ -156,7 +157,7 @@ def augment_table_with_member_fields(table, sc, csv_fields):
             insert = [""] * len(csv_fields)
         elif row_idx == HEADER_ROWS - 1:
             # 4行目：見出し行
-            insert = [header_labels.get(k, k) for k in csv_fields]
+            insert = [MEMBER_FIELD_LABELS.get(k, k) for k in csv_fields]
         else:
             # 5行目以降：議員ごとのmembers情報
             name = row[0]
@@ -172,7 +173,13 @@ def augment_table_with_member_fields(table, sc, csv_fields):
 
 # ── 議員情報（members_XXX.json）の保存・読み込み ──
 def members_json_path(session_num):
+    """公式サイト由来（および missing）の議員情報マスターのパス"""
     return os.path.join(DATA_DIR, f"members_{session_num}.json")
+
+
+def members_archive_json_path(session_num):
+    """アーカイブ由来で補完した議員情報のみを保存するファイルのパス"""
+    return os.path.join(DATA_DIR, f"members_{session_num}_archive.json")
 
 
 def members_update_log_path(session_num, date_str):
@@ -180,12 +187,35 @@ def members_update_log_path(session_num, date_str):
 
 
 def load_members_json(session_num):
-    """既存の members_XXX.json（最新マスター）を読み込む。なければ None。"""
+    """既存の members_XXX.json（公式由来マスター）を読み込む。なければ None。"""
     path = members_json_path(session_num)
     if not os.path.exists(path):
         return None
     with open(path, 'r', encoding='utf-8') as f:
         return json.load(f)
+
+
+def load_members_archive_json(session_num):
+    """既存の members_XXX_archive.json（アーカイブ由来の補完分）を読み込む。なければ None。"""
+    path = members_archive_json_path(session_num)
+    if not os.path.exists(path):
+        return None
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def load_members_combined(session_num):
+    """
+    members_XXX.json と members_XXX_archive.json をマージして返す
+    （CSV補完など「会期全体の最新議員情報」が必要な場面で使う）。
+    同名の議員がいる場合は archive 側の内容で上書きする
+    （archive ファイルは「公式に無かった分の補完」のみを保持しているため）。
+    """
+    base = load_members_json(session_num) or {}
+    archive = load_members_archive_json(session_num) or {}
+    combined = dict(base)
+    combined.update(archive)
+    return combined
 
 
 # 変更検出（仕組みB）の対象とするフィールド。
@@ -215,19 +245,30 @@ def diff_members(old_members, new_members):
 
 def save_members_json(sc, session_num):
     """
-    CVL_concillors を members_XXX.json（最新マスター）として保存する。
-    既存マスターと比較し、district/term/url のいずれかが変化した議員がいれば、
-    その変化内容を members_XXX_update_YYYYMMDD.json として別途記録する。
+    CVL_concillors を、出典に応じて2つのファイルに分けて保存する。
+
+      - members_XXX.json         : source が "archive" 以外（"official" / "missing"）の議員
+                                    会期の議員情報マスターとして、ほぼ全議員を網羅する
+      - members_XXX_archive.json : source が "archive" の議員のみ
+                                    既存ファイルがあれば内容をマージしたうえで上書きする
+
+    マスター（members_XXX.json）側については、既存ファイルと比較し
+    district/term/url のいずれかが変化した議員がいれば、その変化内容を
+    members_XXX_update_YYYYMMDD.json として別途記録する。
     新規登場した議員は変更ログに含めず、マスターにそのまま追加される。
     （会派(sect)の変化は仕組みA：scraping.py の change 履歴文字列で別途管理）
     """
     os.makedirs(DATA_DIR, exist_ok=True)
-    path = members_json_path(session_num)
-    new_members = sc.export_concillors()
+    all_members = sc.export_concillors()
 
+    new_master  = {name: info for name, info in all_members.items() if info.get('source') != 'archive'}
+    new_archive = {name: info for name, info in all_members.items() if info.get('source') == 'archive'}
+
+    # --- マスター（公式 / missing）の保存 ---
+    path = members_json_path(session_num)
     old_members = load_members_json(session_num)
     if old_members:
-        changes = diff_members(old_members, new_members)
+        changes = diff_members(old_members, new_master)
         if changes:
             date_str = datetime.date.today().strftime("%Y%m%d")
             log_path = members_update_log_path(session_num, date_str)
@@ -242,27 +283,36 @@ def save_members_json(sc, session_num):
             print(f"  議員情報の変更を検出: {len(changes)}名 → {log_path}")
 
     with open(path, 'w', encoding='utf-8') as f:
-        json.dump(new_members, f, ensure_ascii=False, indent=2)
-    print(f"  議員情報保存（マスター）: {path}")
+        json.dump(new_master, f, ensure_ascii=False, indent=2)
+    print(f"  議員情報保存（マスター・official/missing）: {path}（{len(new_master)}名）")
+
+    # --- アーカイブ補完分の保存（既存があればマージ） ---
+    if new_archive:
+        archive_path = members_archive_json_path(session_num)
+        existing_archive = load_members_archive_json(session_num) or {}
+        existing_archive.update(new_archive)
+        with open(archive_path, 'w', encoding='utf-8') as f:
+            json.dump(existing_archive, f, ensure_ascii=False, indent=2)
+        print(f"  議員情報保存（アーカイブ補完分）: {archive_path}（今回{len(new_archive)}名 / 累計{len(existing_archive)}名）")
 
 
 def has_unapplied_archive_url(session_num, archive_urls):
     """
     config/archive_urls.json に登録されたURLが、
-    まだ data/members_XXX.json に取り込まれていない（未適用）かどうかを判定する。
+    まだ data/members_XXX_archive.json に取り込まれていない（未適用）かどうかを判定する。
 
-    判定方法：登録URLが既存スナップショットのどの議員の source_url にも
+    判定方法：登録URLが既存のアーカイブ補完データのどの議員の source_url にも
     含まれていなければ「未適用」とみなす。
     """
     url = archive_urls.get(str(session_num))
     if not url:
         return False
 
-    existing_members = load_members_json(session_num)
-    if not existing_members:
-        return True  # スナップショット自体がまだない → 適用すべき
+    existing_archive = load_members_archive_json(session_num)
+    if not existing_archive:
+        return True  # アーカイブ補完データ自体がまだない → 適用すべき
 
-    applied_urls = {info.get('source_url', '') for info in existing_members.values()}
+    applied_urls = {info.get('source_url', '') for info in existing_archive.values()}
     return url not in applied_urls
 
 
@@ -333,17 +383,67 @@ def save_votes_csv(sc, session_num, csv_fields):
     sc.table_to_csv(table, filepath)
 
 
+def fill_csv_member_fields_from_master(session_num, csv_fields):
+    """
+    既存の votes_{会期番号}.csv について、第2層（議員マスター由来）の列が
+    空文字になっているセルがあれば、対応する議員情報（members_{会期番号}.json と
+    members_{会期番号}_archive.json をマージしたもの）の値で埋める。
+
+    投票データ（第1層・法案列）には一切手を加えない。
+    対応する議員情報がどちらのファイルにも存在しない場合や、csv_fields が空の場合は何もしない。
+    埋めた箇所が1つもなければファイルへの書き込みは行わない。
+    """
+    filepath = os.path.join(DATA_DIR, f"votes_{session_num}.csv")
+    if not csv_fields or not os.path.exists(filepath):
+        return
+
+    members = load_members_combined(session_num)
+    if not members:
+        return
+
+    import csv
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
+        table = list(csv.reader(f))
+
+    info_cols = _detect_info_cols(table[0])
+    if info_cols != info_cols_count(csv_fields):
+        # csv_fields の構成と既存CSVの列数が一致しない場合は、
+        # どの列がどの項目かを安全に特定できないため何もしない（save_votes_csv 側の全件上書きに委ねる）
+        return
+
+    filled_count = 0
+    for row in table[HEADER_ROWS:]:
+        name = row[0]
+        info = members.get(name)
+        if not info:
+            continue
+        for i, key in enumerate(csv_fields):
+            col = BASE_INFO_COLS + i
+            if row[col] == "" and info.get(key, "") != "":
+                row[col] = info[key]
+                filled_count += 1
+
+    if filled_count == 0:
+        print(f"  CSV補完不要（members側に追加情報なし）: {filepath}")
+        return
+
+    with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
+        writer = csv.writer(f)
+        writer.writerows(table)
+    print(f"  既存CSVの議員情報列を members マスターから補完: {filepath}（{filled_count}セル）")
+
+
 # ── 完結済み会期の議員情報のみ再補完するパス ─────
 def refresh_members_only(num, archive_urls):
     """
-    投票データは再取得せず、既存の members_XXX.json に
+    投票データは再取得せず、既存の議員情報（members_XXX.json + members_XXX_archive.json）に
     アーカイブURLからの議員情報だけを補完して保存し直す。
     完結済み会期に新しいアーカイブURLが追記されたときに使う軽量パス。
     """
-    existing_members = load_members_json(num) or {}
+    existing_members = load_members_combined(num)
 
     sc = ScrapingConcillors()
-    sc.CVL_concillors = dict(existing_members)  # 既存スナップショットを引き継ぐ
+    sc.CVL_concillors = dict(existing_members)  # 既存スナップショット（official+archive）を引き継ぐ
 
     url = archive_urls[str(num)]
     print(f"  [軽量補完] アーカイブURLから議員情報のみ再取得: {url}")
@@ -418,6 +518,11 @@ def backfill_members(start_number=None):
 
 # ── メイン ────────────────────────────────────────
 def run():
+    # 投票データの差分更新より先に議員情報のバックフィルを行う。
+    # これにより、今回新たに生成された members_*.json が、
+    # 直後の CSV 補完処理（fill_csv_member_fields_from_master）で利用できる。
+    backfill_members()
+
     sessions = get_target_sessions()
     archive_urls = load_archive_urls()
     csv_fields = load_csv_fields()
@@ -439,6 +544,8 @@ def run():
                 refresh_members_only(num, archive_urls)
             else:
                 print("  スキップ（完結済みCSVあり・アーカイブ適用済み）")
+            # members_N.json に votes_N.csv の第2層へまだ反映されていない情報があれば補完する
+            fill_csv_member_fields_from_master(num, csv_fields)
             continue
 
         sc = ScrapingConcillors()
@@ -450,8 +557,9 @@ def run():
             print("  スキップ（記名投票なし）")
             continue
 
-        # 公式サイトで議員情報が取得できなかった議員を、過去の members_XXX.json から補完
-        existing_members = load_members_json(num)
+        # 公式サイトで議員情報が取得できなかった議員を、過去の members_XXX.json /
+        # members_XXX_archive.json から補完する
+        existing_members = load_members_combined(num)
         if existing_members:
             sc.fill_missing_concillors_from_archive(existing_members)
 
@@ -464,8 +572,6 @@ def run():
         save_votes_csv(sc, num, csv_fields)
 
     print("\n===== 全会期 処理完了 =====")
-
-    backfill_members()
 
 
 if __name__ == "__main__":
