@@ -3,6 +3,7 @@ import requests
 from bs4 import BeautifulSoup
 import re
 import datetime
+from urllib.parse import urljoin
 
 
 class ScrapingConcillors:
@@ -94,11 +95,11 @@ class ScrapingConcillors:
             name = name.replace('\u3000', '').replace(' ', '').replace('　', '').strip()
             href = link.get("href", "")
 
-            # アーカイブURLの場合、相対パスの起点が異なるため両対応にする
-            if href.startswith("http"):
-                profile_url = href
-            else:
-                profile_url = self.CVL_rooturl + "/japanese/joho1/kousei/giin/" + href.lstrip("../")
+            # urllib.parse.urljoin で相対パスを正しく絶対URLに変換する。
+            # Wayback Machine のアーカイブページ等、特殊なURL構造を持つ場合にも対応できる。
+            # urljoin が埋め込みURLの https:// を https:/ に圧縮してしまう場合があるため後処理で修正する。
+            profile_url = urljoin(target_url, href)
+            profile_url = re.sub(r'(https?:/)(?!/)', r'\1/', profile_url)
 
             sect     = tds[2].get_text(strip=True)  # 会派
             district = tds[3].get_text(strip=True)  # 選挙区
