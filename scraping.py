@@ -313,7 +313,7 @@ class ScrapingConcillors:
                         self.CVL_votes[name] = {}
 
                     if li.find("span", class_="novote"):
-                        self.CVL_votes[name][id] = "投票なし"
+                        self.CVL_votes[name][id] = "無効"
                     elif li.find("span", class_="pros") and li.find("span", class_="pros").get_text(strip=True) == "賛成":
                         self.CVL_votes[name][id] = "賛成"
                     elif li.find("span", class_="cons") and li.find("span", class_="cons").get_text(strip=True) == "反対":
@@ -331,7 +331,7 @@ class ScrapingConcillors:
         呼び出し側（main.py）が config/csv_fields.json の指定に従って後から列を追加する想定。
 
         列構成（INFO_COLS = 4）:
-          1: 議員名 / 2: 会派（最新表記） / 3: 会派変更履歴 / 4: 投票なし率
+          1: 議員名 / 2: 会派（最新表記） / 3: 会派変更履歴 / 4: 無効票率
         """
         bill_ids = [id for id, v in self.CVL_bills.items() if v.get('vote_type') == '記名投票']
         member_names = list(self.CVL_votes.keys())
@@ -340,7 +340,7 @@ class ScrapingConcillors:
         row1 = ["", "", "", ""] + bill_ids
         row2 = ["", "", "", ""] + [self.CVL_bills[id]['name'] for id in bill_ids]
         row3 = ["", "", "", ""] + [self.CVL_bills[id]['date'] for id in bill_ids]
-        row4 = ["議員名", "会派", "会派変更履歴", "投票なし率"] + \
+        row4 = ["議員名", "会派", "会派変更履歴", "無効票率"] + \
                [self.CVL_bills[id]['url'] for id in bill_ids]
 
         member_rows = []
@@ -369,17 +369,17 @@ class ScrapingConcillors:
 
     def calc_absence_rate(self):
         """
-        議員ごとの欠席率（投票なし率）を計算する。
-        ※ 公式サイトでは「投票なし」が欠席・棄権・議長職等のいずれかを区別せずに記録されているため、
-          この値は厳密な欠席率ではなく「投票なし率」である点に留意。
-        戻り値: {議員名: {'total': 総投票数, 'absent': 投票なし数, 'rate': 投票なし率}}
+        議員ごとの欠席率（無効票率）を計算する。
+        ※ 公式サイトでは「無効」が欠席・棄権・議長職等のいずれかを区別せずに記録されているため、
+          この値は厳密な欠席率ではなく「無効票率」である点に留意。
+        戻り値: {議員名: {'total': 総投票数, 'absent': 無効数, 'rate': 無効率}}
         """
         bill_ids = [id for id, v in self.CVL_bills.items() if v.get('vote_type') == '記名投票']
         result = {}
         for name, votes in self.CVL_votes.items():
             participated = {id: v for id, v in votes.items() if id in bill_ids}
             total = len(participated)
-            absent = sum(1 for v in participated.values() if v == "投票なし")
+            absent = sum(1 for v in participated.values() if v == "無効")
             rate = absent / total if total > 0 else 0
             result[name] = {'total': total, 'absent': absent, 'rate': round(rate, 4)}
         return result
