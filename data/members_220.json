@@ -1287,7 +1287,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm",
-    "fetched_at": "2026/7/1"
+    "fetched_at": "2026/7/1",
+    "role": "議長"
   },
   "大門実紀史": {
     "sect": "共産",
@@ -1887,7 +1888,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm",
-    "fetched_at": "2026/7/1"
+    "fetched_at": "2026/7/1",
+    "role": "副議長"
   },
   "福山守": {
     "sect": "自民",
