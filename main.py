@@ -434,6 +434,53 @@ def fill_csv_member_fields_from_master(session_num, csv_fields):
     print(f"  既存CSVの議員情報列を members マスターから補完: {filepath}（{filled_count}セル）")
 
 
+def sync_role_column_into_existing_csv(session_num, csv_fields):
+    """
+    既存の votes_{会期番号}.csv に、csv_fields の末尾に新しく追加されたが
+    まだCSVには存在しない列（例：role）を挿入する。
+
+    fill_csv_member_fields_from_master() は列数が一致しない場合に何もしない
+    設計になっているため、csv_fields に新しいキーを"末尾に追加"したときだけ
+    それを検知してCSVの構造自体を更新するための専用処理。
+    途中への挿入・削除には対応しない（末尾追加のみ想定）。
+    """
+    filepath = os.path.join(DATA_DIR, f"votes_{session_num}.csv")
+    if not os.path.exists(filepath):
+        return
+
+    import csv
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
+        table = list(csv.reader(f))
+
+    existing_info_cols = _detect_info_cols(table[0])
+    target_info_cols = info_cols_count(csv_fields)
+
+    if existing_info_cols >= target_info_cols:
+        return  # 追加すべき列がない
+
+    missing_fields = csv_fields[existing_info_cols - BASE_INFO_COLS:]
+    if not missing_fields:
+        return
+
+    members = load_members_combined(session_num)
+    if not members:
+        return
+
+    for row_idx, row in enumerate(table):
+        if row_idx < HEADER_ROWS - 1:
+            insert = [""] * len(missing_fields)
+        elif row_idx == HEADER_ROWS - 1:
+            insert = [MEMBER_FIELD_LABELS.get(k, k) for k in missing_fields]
+        else:
+            info = members.get(row[0], {})
+            insert = [info.get(k, '') for k in missing_fields]
+        row[existing_info_cols:existing_info_cols] = insert
+
+    with open(filepath, 'w', newline='', encoding='utf-8-sig') as f:
+        writer = csv.writer(f)
+        writer.writerows(table)
+    print(f"  既存CSVに新規列を追加: {filepath}（+{len(missing_fields)}列: {missing_fields}）")
+
 # ── 完結済み会期の議員情報のみ再補完するパス ─────
 def refresh_members_only(num, archive_urls):
     """
@@ -564,6 +611,10 @@ def run():
     archive_urls = load_archive_urls()
     csv_fields = load_csv_fields()
     backfill_roles(sessions) 
+
+    for session in sessions:
+        sync_role_column_into_existing_csv(session['number'], csv_fields) 
+
     print(f"対象会期: {[s['number'] for s in sessions]}")
     print(f"アーカイブURL登録済み会期: {list(archive_urls.keys())}")
     print(f"CSV第2層フィールド: {csv_fields}")
