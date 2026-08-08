@@ -2427,7 +2427,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/221/giin.htm",
-    "fetched_at": "2026/7/13"
+    "fetched_at": "2026/7/13",
+    "role": "議長"
   },
   "ながえ孝子": {
     "sect": "各派に属しない議員",
@@ -2457,7 +2458,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/221/giin.htm",
-    "fetched_at": "2026/7/13"
+    "fetched_at": "2026/7/13",
+    "role": "副議長"
   },
   "望月良男": {
     "sect": "各派に属しない議員",

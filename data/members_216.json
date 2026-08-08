@@ -1147,7 +1147,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/216/giin.htm",
-    "fetched_at": "2026/7/1"
+    "fetched_at": "2026/7/1",
+    "role": "議長"
   },
   "田島麻衣子": {
     "sect": "立憲",
@@ -1507,7 +1508,8 @@
     "change": "",
     "source": "official",
     "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/216/giin.htm",
-    "fetched_at": "2026/7/1"
+    "fetched_at": "2026/7/1",
+    "role": "副議長"
   },
   "長峯誠": {
     "sect": "自民",
