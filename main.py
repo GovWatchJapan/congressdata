@@ -136,6 +136,7 @@ MEMBER_FIELD_LABELS = {
     'source':     '情報出典',
     'source_url': '出典URL',
     'fetched_at': '取得日',
+    'role':       '役職（議長等）', 
 }
 
 
@@ -515,6 +516,42 @@ def backfill_members(start_number=None):
 
     print(f"===== 議員情報バックフィル終了（第{num + 1}回で{MAX_CONSECUTIVE_SKIPS}連続スキップ） =====")
 
+def backfill_roles(sessions):
+    """
+    各対象会期の役員一覧ページ（yakuin.htm）から議長・副議長を取得し、
+    既存の members_{会期番号}.json に role フィールドとして反映する。
+
+    欠席率（無効票率）の計算そのものは変更しない。あくまで
+    「なぜ無効票率が高いのか」を後から説明できるようにする注記情報。
+    """
+    sc = ScrapingConcillors()
+    for session in sessions:
+        num = session['number']
+        members = load_members_json(num)
+        if not members:
+            continue
+
+        url = f"https://www.sangiin.go.jp/japanese/joho1/kousei/giin/{num}/yakuin.htm"
+        try:
+            officers = sc.ret_yakuin(url=url)
+        except requests.exceptions.RequestException as e:
+            print(f"[role] 第{num}回: 役員情報の取得に失敗（{e}）")
+            continue
+
+        name_to_role = {name: role for role, name in officers.items()}
+
+        changed = False
+        for name, info in members.items():
+            new_role = name_to_role.get(name, "")
+            if info.get('role', '') != new_role:
+                info['role'] = new_role
+                changed = True
+
+        if changed:
+            path = members_json_path(num)
+            with open(path, 'w', encoding='utf-8') as f:
+                json.dump(members, f, ensure_ascii=False, indent=2)
+            print(f"[role] 第{num}回: 議長・副議長情報を反映 → {path}")
 
 # ── メイン ────────────────────────────────────────
 def run():
@@ -526,6 +563,7 @@ def run():
     sessions = get_target_sessions()
     archive_urls = load_archive_urls()
     csv_fields = load_csv_fields()
+    backfill_roles(sessions) 
     print(f"対象会期: {[s['number'] for s in sessions]}")
     print(f"アーカイブURL登録済み会期: {list(archive_urls.keys())}")
     print(f"CSV第2層フィールド: {csv_fields}")

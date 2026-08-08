@@ -22,6 +22,7 @@ class ScrapingConcillors:
         self.index = "touhyoulist.html"
         self.index_session = 'vote_ind.htm'
         self.index_concillors = 'giin.htm'
+        self.index_yakuin = 'yakuin.htm'  
 
         self.CVL_session = {'number': 0, 'name': '', 'url': '', 'url_concillors': ''}
         self.CVL_bills = {}
@@ -29,6 +30,7 @@ class ScrapingConcillors:
         self.CVL_concillors = {}
         self._sect_history = {}  # {議員名: [(法案ID, 日付, 会派表記), ...]}（投票ページ掲載順）
         self.last_archive_names = []  # 直近の ret_concillors(source="archive") で処理した議員名
+        self.CVL_officers = {}                    #（{'議長': 氏名, '副議長': 氏名}）
 
     def input_CVL_session(self, session):
         """会期番号を指定する"""
@@ -54,6 +56,10 @@ class ScrapingConcillors:
         self.ret_ids()
         self.ret_votes()
         self.ret_concillors()
+        try:
+            self.ret_yakuin()
+        except requests.exceptions.RequestException as e:
+            print(f"役員情報の取得に失敗しました（{e}）")
 
     # ── 議員情報取得（公式サイト / アーカイブ共通）──────
     def ret_concillors(self, url=None, source="official"):
@@ -112,6 +118,7 @@ class ScrapingConcillors:
                 'district':   district,
                 'term':       term,
                 'change':     '',
+                'role':       '', 
                 'source':     source,
                 'source_url': target_url,
                 'fetched_at': fetched_at,
@@ -134,6 +141,54 @@ class ScrapingConcillors:
         self.last_archive_names = archive_names
         print(f"議員情報取得完了（source={source}）: {len(self.CVL_concillors)}名")
         return found_any
+
+    def ret_yakuin(self, url=None):
+        """
+        役員一覧ページ（yakuin.htm）から議長・副議長の氏名を取得する。
+
+        議長・副議長は参議院の先例上、表決に加わらない慣例があるため
+        （参議院先例録59・66）、無効票率だけでは「欠席」なのか「役職上投票し
+        ない立場」なのかが区別できない。この情報はその区別のために使う。
+
+        url: 取得先URL。省略時は当該会期の公式ページ
+             （self.CVL_concillorsurl + 会期番号 + /yakuin.htm）を使う。
+
+        戻り値: {'議長': 氏名, '副議長': 氏名} 形式の辞書
+                （取得できなかった役職はキー自体が存在しない）。
+                self.CVL_officers にも同じ内容を保持する。
+
+        ※ 会期中に議長・副議長が交代した場合、このページはスクレイピング
+          時点の最新の役員のみを反映する。交代前の在任者は捕捉できない
+          （Issue #6 の出欠データが取れれば根本的に解消できる）。
+        """
+        if url is None:
+            url = "{}{}/{}".format(
+                self.CVL_concillorsurl, self.CVL_session['number'], self.index_yakuin)
+
+        request_page = requests.get(url)
+        soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
+
+        officers = {}
+        for tr in soup.find_all("tr"):
+            tds = tr.find_all("td")
+            if not tds:
+                continue
+            role = tds[0].get_text(strip=True)
+            if role not in ("議長", "副議長"):
+                continue
+            link = tr.find("a")
+            if link is None:
+                continue
+            name = link.get_text(strip=True)
+            name = re.sub(r'[\[［].*?[\]］]', '', name).replace('\u3000', '').replace(' ', '').strip()
+            officers[role] = name
+
+        self.CVL_officers = officers
+        if officers:
+            print(f"役員情報取得完了: {officers}")
+        else:
+            print(f"役員情報が取得できませんでした（url={url}）")
+        return officers
 
     def fill_missing_concillors_from_archive(self, archive_members):
         """
