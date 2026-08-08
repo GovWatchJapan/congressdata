@@ -170,12 +170,16 @@ class ScrapingConcillors:
 
         officers = {}
         for tr in soup.find_all("tr"):
-            tds = tr.find_all("td")
-            if not tds:
+            cells = tr.find_all(["th", "td"])  # th/tdどちらでも役職名セルを拾えるようにする
+            role = None
+            for cell in cells:
+                text = cell.get_text(strip=True)
+                if text in ("議長", "副議長"):
+                    role = text
+                    break
+            if role is None:
                 continue
-            role = tds[0].get_text(strip=True)
-            if role not in ("議長", "副議長"):
-                continue
+
             link = tr.find("a")
             if link is None:
                 continue
@@ -188,6 +192,11 @@ class ScrapingConcillors:
             print(f"役員情報取得完了: {officers}")
         else:
             print(f"役員情報が取得できませんでした（url={url}）")
+            hint = soup.find(string=re.compile("議長"))
+            if hint:
+                print(f"  デバッグ: 「議長」を含むテキストが見つかりました → {hint.strip()[:80]!r}")
+            else:
+                print("  デバッグ: ページ内に「議長」という文字列自体が見つかりません（URL/ページ構造を確認してください）")
         return officers
 
     def fill_missing_concillors_from_archive(self, archive_members):
