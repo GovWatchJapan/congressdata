@@ -144,22 +144,23 @@ class ScrapingConcillors:
 
     def ret_yakuin(self, url=None):
         """
-        役員一覧ページ（yakuin.htm）から議長・副議長の氏名を取得する。
+        役員一覧ページ（yakuin.htm）から役職と氏名の対応を取得する。
+        議長・副議長だけでなく、常任委員長・特別委員長・調査会長・各審査会長
+        など、表に載っている役職をすべて拾う（事務総長のみ議員でないため除外）。
 
         議長・副議長は参議院の先例上、表決に加わらない慣例があるため
         （参議院先例録59・66）、無効票率だけでは「欠席」なのか「役職上投票し
-        ない立場」なのかが区別できない。この情報はその区別のために使う。
+        ない立場」なのかが区別できない。それ以外の役職（委員長等）は本会議
+        の表決自体には通常どおり参加するため、あくまで属性情報として扱う。
 
         url: 取得先URL。省略時は当該会期の公式ページ
              （self.CVL_concillorsurl + 会期番号 + /yakuin.htm）を使う。
+             Wayback Machine等のアーカイブURLを渡すこともできる。
 
-        戻り値: {'議長': 氏名, '副議長': 氏名} 形式の辞書
-                （取得できなかった役職はキー自体が存在しない）。
-                self.CVL_officers にも同じ内容を保持する。
+        戻り値: {役職名: 氏名, ...} 形式の辞書。self.CVL_officers にも保持する。
 
-        ※ 会期中に議長・副議長が交代した場合、このページはスクレイピング
-          時点の最新の役員のみを反映する。交代前の在任者は捕捉できない
-          （Issue #6 の出欠データが取れれば根本的に解消できる）。
+        ※ 会期中に役職者が交代した場合、このページはスクレイピング時点の
+          最新の役員構成のみを反映する（過去の在任者は捕捉できない）。
         """
         if url is None:
             url = "{}{}/{}".format(
@@ -170,33 +171,37 @@ class ScrapingConcillors:
 
         officers = {}
         for tr in soup.find_all("tr"):
-            cells = tr.find_all(["th", "td"])  # th/tdどちらでも役職名セルを拾えるようにする
-            role = None
-            for cell in cells:
-                text = cell.get_text(strip=True)
-                if text in ("議長", "副議長"):
-                    role = text
-                    break
-            if role is None:
-                continue
-
             link = tr.find("a")
             if link is None:
+                continue  # 事務総長など、議員個人ページへのリンクがない役職は対象外
+
+            cells = tr.find_all(["th", "td"])
+            name_cell = link.find_parent(["td", "th"])
+            try:
+                name_idx = cells.index(name_cell)
+            except ValueError:
                 continue
+
+            # 氏名セルより手前のセルのうち、空でない最後のものを役職名として採用する
+            # （rowspanで区分セルが省略されている行では、細目セルがそのまま役職名になる）
+            role = ""
+            for cell in cells[:name_idx]:
+                text = cell.get_text(strip=True)
+                if text:
+                    role = text
+
+            if not role:
+                continue
+
             name = link.get_text(strip=True)
             name = re.sub(r'[\[［].*?[\]］]', '', name).replace('\u3000', '').replace(' ', '').strip()
             officers[role] = name
 
         self.CVL_officers = officers
         if officers:
-            print(f"役員情報取得完了: {officers}")
+            print(f"役員情報取得完了（{len(officers)}役職）: {officers}")
         else:
             print(f"役員情報が取得できませんでした（url={url}）")
-            hint = soup.find(string=re.compile("議長"))
-            if hint:
-                print(f"  デバッグ: 「議長」を含むテキストが見つかりました → {hint.strip()[:80]!r}")
-            else:
-                print("  デバッグ: ページ内に「議長」という文字列自体が見つかりません（URL/ページ構造を確認してください）")
         return officers
 
     def fill_missing_concillors_from_archive(self, archive_members):

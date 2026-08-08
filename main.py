@@ -19,6 +19,8 @@ CONFIG_DIR        = "config"
 ARCHIVE_URLS_PATH = os.path.join(CONFIG_DIR, "archive_urls.json")
 CSV_FIELDS_PATH   = os.path.join(CONFIG_DIR, "csv_fields.json")
 
+YAKUIN_ARCHIVE_URLS_PATH = os.path.join(CONFIG_DIR, "yakuin_archive_urls.json")
+ROLE_OVERRIDES_PATH      = os.path.join(CONFIG_DIR, "role_overrides.json")
 
 # ── 会期リスト取得 ────────────────────────────────
 def wareki_to_date(wareki_str):
@@ -136,7 +138,7 @@ MEMBER_FIELD_LABELS = {
     'source':     '情報出典',
     'source_url': '出典URL',
     'fetched_at': '取得日',
-    'role':       '役職（議長等）', 
+    'role':       '役職', 
 }
 
 
@@ -217,6 +219,28 @@ def load_members_combined(session_num):
     combined = dict(base)
     combined.update(archive)
     return combined
+
+def load_yakuin_archive_urls():
+    """config/yakuin_archive_urls.json を読み込む（archive_urls.json と同形式）"""
+    if not os.path.exists(YAKUIN_ARCHIVE_URLS_PATH):
+        return {}
+    with open(YAKUIN_ARCHIVE_URLS_PATH, 'r', encoding='utf-8') as f:
+        raw = json.load(f)
+    return {k: v for k, v in raw.items() if not k.startswith('_')}
+
+
+def load_role_overrides():
+    """
+    config/role_overrides.json を読み込む。
+    yakuin.htm（公式・アーカイブとも）が取得できない会期について、
+    役職を手動で補うための最終手段。
+    {"会期番号(文字列)": {"役職名": 氏名, ...}, ...} の形式。
+    """
+    if not os.path.exists(ROLE_OVERRIDES_PATH):
+        return {}
+    with open(ROLE_OVERRIDES_PATH, 'r', encoding='utf-8') as f:
+        raw = json.load(f)
+    return {k: v for k, v in raw.items() if not k.startswith('_')}
 
 
 # 変更検出（仕組みB）の対象とするフィールド。
@@ -503,7 +527,6 @@ def refresh_members_only(num, archive_urls):
 # ── 過去会期の議員情報を遡って取得するバックフィル処理 ──
 MAX_CONSECUTIVE_SKIPS = 7  # この回数連続でスキップしたら遡り処理を終了する
 
-
 def backfill_members(start_number=None):
     """
     会期番号を1つずつ遡りながら、公式サイトの議員一覧ページ（giin.htm）から
@@ -565,13 +588,19 @@ def backfill_members(start_number=None):
 
 def backfill_roles(sessions):
     """
-    各対象会期の役員一覧ページ（yakuin.htm）から議長・副議長を取得し、
+    各対象会期の役員一覧ページ（yakuin.htm）から役職を取得し、
     既存の members_{会期番号}.json に role フィールドとして反映する。
+
+    取得順：公式ページ → yakuin_archive_urls.json のアーカイブURL
+           → role_overrides.json の手動設定（最終手段）
 
     欠席率（無効票率）の計算そのものは変更しない。あくまで
     「なぜ無効票率が高いのか」を後から説明できるようにする注記情報。
     """
     sc = ScrapingConcillors()
+    yakuin_archives = load_yakuin_archive_urls()
+    role_overrides = load_role_overrides()
+
     for session in sessions:
         num = session['number']
         members = load_members_json(num)
@@ -582,8 +611,21 @@ def backfill_roles(sessions):
         try:
             officers = sc.ret_yakuin(url=url)
         except requests.exceptions.RequestException as e:
-            print(f"[role] 第{num}回: 役員情報の取得に失敗（{e}）")
-            continue
+            print(f"[role] 第{num}回: 公式ページ取得失敗（{e}）")
+            officers = {}
+
+        if not officers and str(num) in yakuin_archives:
+            archive_url = yakuin_archives[str(num)]
+            print(f"[role] 第{num}回: アーカイブから取得を試行 → {archive_url}")
+            try:
+                officers = sc.ret_yakuin(url=archive_url)
+            except requests.exceptions.RequestException as e:
+                print(f"[role] 第{num}回: アーカイブ取得も失敗（{e}）")
+                officers = {}
+
+        if not officers and str(num) in role_overrides:
+            officers = role_overrides[str(num)]
+            print(f"[role] 第{num}回: 手動設定を使用 → {officers}")
 
         name_to_role = {name: role for role, name in officers.items()}
 
@@ -598,7 +640,7 @@ def backfill_roles(sessions):
             path = members_json_path(num)
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(members, f, ensure_ascii=False, indent=2)
-            print(f"[role] 第{num}回: 議長・副議長情報を反映 → {path}")
+            print(f"[role] 第{num}回: 役職情報を反映（{len([v for v in name_to_role])}名）→ {path}")
 
 # ── メイン ────────────────────────────────────────
 def run():
