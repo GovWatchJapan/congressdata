@@ -391,9 +391,16 @@ class ScrapingConcillors:
         実際に変化したタイミングだけを抜き出し、CVL_concillors[name]['change'] に
         "日付: from→to, 日付: from→to" 形式の文字列として格納する。
         変化がなければ空文字のままにする。
+
+        _sect_history には（差分取得のシードにより）今回一度も実際の投票データが
+        見つからなかった議員も登録されうる。その場合 CVL_concillors にまだ
+        エントリが無いので、ここでは何もしない（既存データはこの後 main.py 側の
+        fill_missing_concillors_from_archive() が復元する）。
         """
         for name, history in self._sect_history.items():
-            # 日付昇順（古い→新しい）に並べ替える
+            if name not in self.CVL_concillors:
+                continue
+
             sorted_history = sorted(history, key=lambda h: self._wareki_sort_key(h[1]))
 
             changes = []
@@ -403,10 +410,8 @@ class ScrapingConcillors:
                     changes.append(f"{date}: {prev_sect}→{sect}")
                 prev_sect = sect
 
-            if name in self.CVL_concillors:
-                self.CVL_concillors[name]['change'] = ", ".join(changes)
+            self.CVL_concillors[name]['change'] = ", ".join(changes)
 
-            # sect は「最新の表記」を採用する
             if sorted_history:
                 self.CVL_concillors[name]['sect'] = sorted_history[-1][2]
 
