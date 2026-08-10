@@ -201,6 +201,86 @@ class ScrapingConcillors:
             print(f"役員情報が取得できませんでした（url={url}）")
         return officers
 
+    def ret_concillors(self, url=None, source="official"):
+        """
+        議員一覧ページから議員情報（URL・選挙区・任期）を取得する。
+
+        url: 取得先URL。省略時は当該会期の公式ページ（self.CVL_session['url_concillors']）を使う。
+             Wayback Machine等のアーカイブURLを渡すことで過去データの取得にも使える。
+        source: 取得元の種別。"official"（公式サイト）または "archive"（アーカイブ）。
+                CVL_concillors の各議員情報に記録される。
+                source="archive" で処理した議員名は self.last_archive_names に記録される
+                （members_*_archive.json の構築に使う）。
+        """
+        target_url = url or self.CVL_session['url_concillors']
+        request_page = polite_requester.get(target_url)
+        soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
+
+        tables = soup.find_all("table", class_="list")
+        if len(tables) < 2:
+            print(f"議員一覧テーブルが見つかりません（source={source}, url={target_url}）")
+            return False
+
+        giin_table = tables[1]
+        fetched_at = self.today
+        found_any = False
+        archive_names = []
+
+        for tr in giin_table.find_all("tr"):
+            tds = tr.find_all("td")
+            if len(tds) < 4:
+                continue
+
+            link = tds[0].find("a", class_="Graylink")
+            if link is None:
+                continue
+
+            raw = link.get_text()
+            name = re.sub(r'[\[［].*?[\]］]', '', raw)
+            name = name.replace('\u3000', '').replace(' ', '').replace('　', '').strip()
+            href = link.get("href", "")
+
+            # urllib.parse.urljoin で相対パスを正しく絶対URLに変換する。
+            # Wayback Machine のアーカイブページ等、特殊なURL構造を持つ場合にも対応できる。
+            # urljoin が埋め込みURLの https:// を https:/ に圧縮してしまう場合があるため後処理で修正する。
+            profile_url = urljoin(target_url, href)
+            profile_url = re.sub(r'(https?:/)(?!/)', r'\1/', profile_url)
+
+            sect     = tds[2].get_text(strip=True)  # 会派
+            district = tds[3].get_text(strip=True)  # 選挙区
+            term     = tds[4].get_text(strip=True) if len(tds) > 4 else ""  # 任期満了
+
+            found_any = True
+            info = {
+                'sect':       sect,
+                'url':        profile_url,
+                'district':   district,
+                'term':       term,
+                'change':     '',
+                'role':       '',
+                'source':     source,
+                'source_url': target_url,
+                'fetched_at': fetched_at,
+            }
+
+            if name in self.CVL_concillors:
+                # 既存情報があれば選挙区・任期・URL・出典のみ更新（sect/change/roleは他の処理で管理）
+                self.CVL_concillors[name]['url']        = info['url']
+                self.CVL_concillors[name]['district']   = info['district']
+                self.CVL_concillors[name]['term']       = info['term']
+                self.CVL_concillors[name]['source']     = info['source']
+                self.CVL_concillors[name]['source_url'] = info['source_url']
+                self.CVL_concillors[name]['fetched_at'] = info['fetched_at']
+            else:
+                self.CVL_concillors[name] = info
+
+            if source == "archive":
+                archive_names.append(name)
+
+        self.last_archive_names = archive_names
+        print(f"議員情報取得完了（source={source}）: {len(self.CVL_concillors)}名")
+        return found_any
+
     def fill_missing_concillors_from_archive(self, archive_members):
         """
         公式サイトから取得できなかった議員情報を、アーカイブ済みデータ（dict）から補完する。
