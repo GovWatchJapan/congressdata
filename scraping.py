@@ -13,9 +13,9 @@ REQUEST_LATENCY_FACTOR = 2.0  # 直近の応答時間の何倍を次の間隔に
 USER_AGENT = (
     "GovWatchJapan-congressdata/1.0 "
     "(+https://github.com/GovWatchJapan/congressdata; "
-    "非営利の議会データ収集プロジェクト。お問い合わせは同リポジトリのIssueまで)"
+    "Non-commercial civic-tech project collecting Diet voting records. "
+    "Contact via GitHub Issues on the repository above.)"
 )
-
 
 class PoliteRequester:
     """
