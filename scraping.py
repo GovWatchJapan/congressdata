@@ -39,7 +39,7 @@ class PoliteRequester:
         headers.setdefault('User-Agent', USER_AGENT)
 
         start = time.monotonic()
-        response = polite_requester.get(url, headers=headers, **kwargs)
+        response = requests.get(url, headers=headers, **kwargs)
         elapsed = time.monotonic() - start
         self._last_request_started_at = time.monotonic()
 
