@@ -7,7 +7,7 @@ import re
 import requests
 from bs4 import BeautifulSoup
 
-from scraping import ScrapingConcillors
+from scraping import ScrapingConcillors, polite_requester
 
 # ── 定数 ──────────────────────────────────────────
 TARGET_START   = datetime.date(2024, 10, 1)  # ねじれ国会成立以降
@@ -43,7 +43,7 @@ def get_target_sessions():
     戻り値: [{'number': int, 'is_closed': bool}, ...]
     """
     url = "https://www.sangiin.go.jp/japanese/touhyoulist/touhyoulist.html"
-    page = requests.get(url)
+    page = polite_requester.get(url)
     soup = BeautifulSoup(page.content.decode("utf-8", "ignore"), "html.parser")
 
     sessions = []
@@ -84,7 +84,7 @@ def get_latest_session_number():
     取得できなければ None を返す。
     """
     url = "https://www.sangiin.go.jp/japanese/touhyoulist/touhyoulist.html"
-    page = requests.get(url)
+    page = polite_requester.get(url)
     soup = BeautifulSoup(page.content.decode("utf-8", "ignore"), "html.parser")
 
     numbers = []
@@ -354,7 +354,6 @@ def _detect_info_cols(header_row1):
         count += 1
     return count
 
-
 def save_votes_csv(sc, session_num, csv_fields):
     """
     投票データを CSV として保存する。
@@ -607,6 +606,12 @@ def backfill_roles(sessions):
         if not members:
             continue
 
+        # 終了済み会期で、既に役職情報が入っていれば再取得不要
+        # （議長・委員長等は会期終了後に変わらないため）
+        already_has_roles = any(info.get('role') for info in members.values())
+        if session.get('closed') and already_has_roles:
+            continue
+
         url = f"https://www.sangiin.go.jp/japanese/joho1/kousei/giin/{num}/yakuin.htm"
         try:
             officers = sc.ret_yakuin(url=url)
@@ -641,6 +646,79 @@ def backfill_roles(sessions):
             with open(path, 'w', encoding='utf-8') as f:
                 json.dump(members, f, ensure_ascii=False, indent=2)
             print(f"[role] 第{num}回: 役職情報を反映（{len([v for v in name_to_role])}名）→ {path}")
+
+def bill_types_path(session_num):
+    return os.path.join(DATA_DIR, f"bill_types_{session_num}.json")
+
+
+def load_known_bill_types(session_num):
+    """
+    data/bill_types_{会期}.json を読み込む。
+    起立採決の法案はCSVに列として残らないため、
+    「記名投票か起立採決か判定済み」であることをこのファイルで別途記録する。
+    """
+    path = bill_types_path(session_num)
+    if not os.path.exists(path):
+        return {}
+    with open(path, 'r', encoding='utf-8') as f:
+        return json.load(f)
+
+
+def save_known_bill_types(sc, session_num):
+    """今回時点で判明している全法案の vote_type を保存する（次回の差分取得に使う）"""
+    types = {id: v['vote_type'] for id, v in sc.CVL_bills.items() if v.get('vote_type')}
+    if not types:
+        return
+    with open(bill_types_path(session_num), 'w', encoding='utf-8') as f:
+        json.dump(types, f, ensure_ascii=False, indent=2)
+
+
+def load_known_votes(session_num, csv_fields):
+    """
+    既存の votes_{会期}.csv から、記名投票と判明済みの法案の投票結果を読み込む。
+    戻り値: {議員名: {法案id: 投票結果}}
+    """
+    filepath = os.path.join(DATA_DIR, f"votes_{session_num}.csv")
+    if not os.path.exists(filepath):
+        return {}
+
+    import csv
+    with open(filepath, 'r', encoding='utf-8-sig') as f:
+        table = list(csv.reader(f))
+
+    info_cols = _detect_info_cols(table[0])
+    if info_cols != info_cols_count(csv_fields):
+        return {}  # 列構成が変わっている場合は対応関係を特定できないため諦める
+
+    bill_ids = table[0][info_cols:]
+    votes = {}
+    for row in table[HEADER_ROWS:]:
+        name = row[0]
+        member_votes = {}
+        for i, id in enumerate(bill_ids):
+            idx = info_cols + i
+            if idx < len(row) and row[idx]:
+                member_votes[id] = row[idx]
+        if member_votes:
+            votes[name] = member_votes
+    return votes
+
+
+def merge_sect_change_history(sc, existing_members):
+    """
+    差分取得では _finalize_sect_change_history() が「前回時点の会派」を起点とした
+    今回分の変化しか計算できない。既存の members_*.json の履歴文字列と連結し、
+    通算の変化履歴に戻す。
+    """
+    if not existing_members:
+        return
+    for name, info in sc.CVL_concillors.items():
+        old_change = existing_members.get(name, {}).get('change', '')
+        new_change = info.get('change', '')
+        if old_change and new_change:
+            info['change'] = f"{old_change}, {new_change}"
+        elif old_change and not new_change:
+            info['change'] = old_change
 
 # ── メイン ────────────────────────────────────────
 def run():
@@ -681,26 +759,34 @@ def run():
 
         sc = ScrapingConcillors()
         sc.input_CVL_session(num)
-        sc.ret_CVL()  # 法案取得 → 投票取得（会派変更履歴の確定含む） → 議員情報取得（公式）まで一括実行
+
+        existing_members_for_seed = load_members_combined(num)
+        known_bill_types = load_known_bill_types(num)
+        known_votes = load_known_votes(num, csv_fields)
+        known_sects = {name: info.get('sect', '') for name, info in existing_members_for_seed.items()}
+
+        sc.ret_CVL(
+            known_bill_types=known_bill_types,
+            known_votes=known_votes,
+            known_sects=known_sects,
+        )
+        merge_sect_change_history(sc, existing_members_for_seed)
 
         bill_ids = [id for id, v in sc.CVL_bills.items() if v.get('vote_type') == '記名投票']
         if not bill_ids:
             print("  スキップ（記名投票なし）")
             continue
 
-        # 公式サイトで議員情報が取得できなかった議員を、過去の members_XXX.json /
-        # members_XXX_archive.json から補完する
-        existing_members = load_members_combined(num)
-        if existing_members:
-            sc.fill_missing_concillors_from_archive(existing_members)
+        if existing_members_for_seed:
+            sc.fill_missing_concillors_from_archive(existing_members_for_seed)
 
-        # config/archive_urls.json に登録されたアーカイブURLがあれば、そこからも補完を試みる
         if str(num) in archive_urls:
             print(f"  アーカイブURLから議員情報を補完: {archive_urls[str(num)]}")
             sc.ret_concillors(url=archive_urls[str(num)], source="archive")
 
         save_members_json(sc, num)
         save_votes_csv(sc, num, csv_fields)
+        save_known_bill_types(sc, num)
 
     print("\n===== 全会期 処理完了 =====")
 

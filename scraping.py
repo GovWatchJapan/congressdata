@@ -4,7 +4,65 @@ from bs4 import BeautifulSoup
 import re
 import datetime
 from urllib.parse import urljoin
+import time
+import random
 
+REQUEST_MIN_DELAY = 0.8       # 最低でもこれだけは間隔を空ける
+REQUEST_MAX_DELAY = 5.0       # 応答が遅くても、際限なく広げすぎない上限
+REQUEST_LATENCY_FACTOR = 2.0  # 直近の応答時間の何倍を次の間隔にするか
+USER_AGENT = (
+    "GovWatchJapan-congressdata/1.0 "
+    "(+https://github.com/GovWatchJapan/congressdata; "
+    "非営利の議会データ収集プロジェクト。お問い合わせは同リポジトリのIssueまで)"
+)
+
+
+class PoliteRequester:
+    """
+    情報源サーバーへの配慮のため、リクエスト間隔を管理するクラス。
+
+    ・前回リクエストの「開始」からの経過時間を基準に、最低限必要な
+      待機時間だけを差し引く（処理時間を無駄に足さない）
+    ・サーバーの応答時間に応じて、次回の間隔を適応的に調整する
+      （応答が遅い＝負荷がかかっているとみなし、間隔を広げる）
+    ・429 / 503 応答時は Retry-After ヘッダーを尊重する
+    """
+
+    def __init__(self):
+        self._next_delay = REQUEST_MIN_DELAY
+        self._last_request_started_at = None
+
+    def get(self, url, **kwargs):
+        self._wait_if_needed()
+
+        headers = kwargs.pop('headers', {})
+        headers.setdefault('User-Agent', USER_AGENT)
+
+        start = time.monotonic()
+        response = polite_requester.get(url, headers=headers, **kwargs)
+        elapsed = time.monotonic() - start
+        self._last_request_started_at = time.monotonic()
+
+        if response.status_code in (429, 503) and 'Retry-After' in response.headers:
+            retry_after = float(response.headers['Retry-After'])
+            print(f"  {response.status_code}応答: Retry-Afterに従い{retry_after}秒待機します")
+            time.sleep(retry_after)
+
+        adaptive = min(REQUEST_MAX_DELAY, max(REQUEST_MIN_DELAY, elapsed * REQUEST_LATENCY_FACTOR))
+        self._next_delay = adaptive * random.uniform(0.9, 1.1)
+
+        return response
+
+    def _wait_if_needed(self):
+        if self._last_request_started_at is None:
+            return
+        elapsed_since_last = time.monotonic() - self._last_request_started_at
+        remaining = self._next_delay - elapsed_since_last
+        if remaining > 0:
+            time.sleep(remaining)
+
+
+polite_requester = PoliteRequester()
 
 class ScrapingConcillors:
 
@@ -36,11 +94,20 @@ class ScrapingConcillors:
         """会期番号を指定する"""
         self.CVL_session['number'] = session
 
-    def ret_CVL(self, session=None):
-        """指定された会期情報で全プロセスを実行する"""
+    def ret_CVL(self, session=None, known_bill_types=None, known_votes=None, known_sects=None):
+        """
+        指定された会期情報で全プロセスを実行する。
+
+        known_bill_types: {法案id: vote_type} 既に判定済みの法案があれば渡す。
+                           該当法案は ret_votes() で再取得しない。
+        known_votes: {議員名: {法案id: 投票結果}} 既存の投票結果。
+                      known_bill_types で記名投票と判定済みの法案分を渡す。
+        known_sects: {議員名: 会派} 前回実行時点での最新の会派表記。
+                      会派変更検出の起点として使う（seed_sect_history参照）。
+        """
         if session is None:
             session = self.CVL_session['number']
-        CVL_IP = requests.get(self.CVL_commonurl + self.index)
+        CVL_IP = polite_requester.get(self.CVL_commonurl + self.index)
         soup_CVL_IP = BeautifulSoup(CVL_IP.content.decode("utf-8", "ignore"), "html.parser")
         end = "{}/{}".format(self.CVL_session['number'], self.index_session)
         session = soup_CVL_IP.find(href=re.compile('/' + end))
@@ -54,93 +121,23 @@ class ScrapingConcillors:
                 self.CVL_concillorsurl, self.CVL_session['number'], self.index_concillors)
 
         self.ret_ids()
+
+        if known_bill_types:
+            for id, vote_type in known_bill_types.items():
+                if id in self.CVL_bills:
+                    self.CVL_bills[id]['vote_type'] = vote_type
+        if known_votes:
+            for name, votes in known_votes.items():
+                self.CVL_votes.setdefault(name, {}).update(votes)
+        if known_sects:
+            self.seed_sect_history(known_sects)
+
         self.ret_votes()
         self.ret_concillors()
         try:
             self.ret_yakuin()
         except requests.exceptions.RequestException as e:
             print(f"役員情報の取得に失敗しました（{e}）")
-
-    # ── 議員情報取得（公式サイト / アーカイブ共通）──────
-    def ret_concillors(self, url=None, source="official"):
-        """
-        議員一覧ページから議員情報（URL・選挙区・任期）を取得する。
-
-        url: 取得先URL。省略時は当該会期の公式ページ（self.CVL_session['url_concillors']）を使う。
-             Wayback Machine等のアーカイブURLを渡すことで過去データの取得にも使える。
-        source: 取得元の種別。"official"（公式サイト）または "archive"（アーカイブ）。
-                CVL_concillors の各議員情報に記録される。
-                source="archive" で処理した議員名は self.last_archive_names に記録される
-                （members_*_archive.json の構築に使う）。
-        """
-        target_url = url or self.CVL_session['url_concillors']
-        request_page = requests.get(target_url)
-        soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
-
-        tables = soup.find_all("table", class_="list")
-        if len(tables) < 2:
-            print(f"議員一覧テーブルが見つかりません（source={source}, url={target_url}）")
-            return False
-
-        giin_table = tables[1]
-        fetched_at = self.today
-        found_any = False
-        archive_names = []
-
-        for tr in giin_table.find_all("tr"):
-            tds = tr.find_all("td")
-            if len(tds) < 4:
-                continue
-
-            link = tds[0].find("a", class_="Graylink")
-            if link is None:
-                continue
-
-            raw = link.get_text()
-            name = re.sub(r'[\[［].*?[\]］]', '', raw)
-            name = name.replace('\u3000', '').replace(' ', '').replace('　', '').strip()
-            href = link.get("href", "")
-
-            # urllib.parse.urljoin で相対パスを正しく絶対URLに変換する。
-            # Wayback Machine のアーカイブページ等、特殊なURL構造を持つ場合にも対応できる。
-            # urljoin が埋め込みURLの https:// を https:/ に圧縮してしまう場合があるため後処理で修正する。
-            profile_url = urljoin(target_url, href)
-            profile_url = re.sub(r'(https?:/)(?!/)', r'\1/', profile_url)
-
-            sect     = tds[2].get_text(strip=True)  # 会派
-            district = tds[3].get_text(strip=True)  # 選挙区
-            term     = tds[4].get_text(strip=True) if len(tds) > 4 else ""  # 任期満了
-
-            found_any = True
-            info = {
-                'sect':       sect,
-                'url':        profile_url,
-                'district':   district,
-                'term':       term,
-                'change':     '',
-                'role':       '', 
-                'source':     source,
-                'source_url': target_url,
-                'fetched_at': fetched_at,
-            }
-
-            if name in self.CVL_concillors:
-                # 既存情報があれば選挙区・任期・URL・出典のみ更新（sect/changeは投票データ側の判定を優先）
-                self.CVL_concillors[name]['url']        = info['url']
-                self.CVL_concillors[name]['district']   = info['district']
-                self.CVL_concillors[name]['term']       = info['term']
-                self.CVL_concillors[name]['source']     = info['source']
-                self.CVL_concillors[name]['source_url'] = info['source_url']
-                self.CVL_concillors[name]['fetched_at'] = info['fetched_at']
-            else:
-                self.CVL_concillors[name] = info
-
-            if source == "archive":
-                archive_names.append(name)
-
-        self.last_archive_names = archive_names
-        print(f"議員情報取得完了（source={source}）: {len(self.CVL_concillors)}名")
-        return found_any
 
     def ret_yakuin(self, url=None):
         """
@@ -166,7 +163,7 @@ class ScrapingConcillors:
             url = "{}{}/{}".format(
                 self.CVL_concillorsurl, self.CVL_session['number'], self.index_yakuin)
 
-        request_page = requests.get(url)
+        request_page = polite_requester.get(url)
         soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
 
         officers = {}
@@ -245,7 +242,7 @@ class ScrapingConcillors:
         """各会期での法案をリスト化する"""
         if session is None:
             session = self.CVL_session['name']
-        request_bills = requests.get(self.CVL_session['url'])
+        request_bills = polite_requester.get(self.CVL_session['url'])
         soup_bills = BeautifulSoup(request_bills.content.decode("utf-8", "ignore"), "html.parser")
 
         # .pdf を除外
@@ -290,6 +287,24 @@ class ScrapingConcillors:
                     return (base + int(m.group(1)), int(m.group(2)), int(m.group(3)))
         return (0, 0, 0)
 
+    def seed_sect_history(self, seed_sects):
+        """
+        差分取得のため、前回実行時点での「最新の会派表記」を
+        _sect_history の起点として注入する。
+
+        個々の過去法案時点の会派表記そのものは保持していないため、
+        「前回までの状態」を1点だけ代表させた近似になる。これにより、
+        今回新規取得する法案のみを処理しても、前回状態との比較で
+        会派変更を検出できる（既存の履歴文字列との連結は main.py 側で行う）。
+
+        seed_sects: {議員名: 会派} の辞書
+        """
+        for name, sect in seed_sects.items():
+            if sect:
+                # 日付を空にすることで _wareki_sort_key() が (0,0,0) を返し、
+                # 実際の法案日付より必ず前として扱われる
+                self._sect_history.setdefault(name, []).append(('_seed_', '', sect))
+
     def _finalize_sect_change_history(self):
         """
         ret_votes() で蓄積した _sect_history から、議員ごとに会派表記が
@@ -324,22 +339,28 @@ class ScrapingConcillors:
         return item_list
 
     def ret_votes(self):
-        """全法案に対する投票行動の取得を実行する"""
+        """全法案に対する投票行動の取得を実行する（未取得分のみ）"""
         if not self.CVL_bills:
             print("法案データなし、スキップします")
             return
         id_list = self.bills_dict2list()[0]
-        total = len(id_list)
-        for i, id in enumerate(id_list):
+        pending_ids = [id for id in id_list if not self.CVL_bills[id].get('vote_type')]
+        skipped = len(id_list) - len(pending_ids)
+        if skipped:
+            print(f"  {skipped}件は取得済みのためスキップ（新規{len(pending_ids)}件のみ取得）")
+
+        total = len(pending_ids)
+        for i, id in enumerate(pending_ids):
             self.ret_votes_id(id)
             if (i + 1) % 10 == 0:
                 print(f"進捗: {i+1}/{total} 件処理済み")
-        print(f"完了: 全{total}件処理済み")
+        if total:
+            print(f"完了: 新規{total}件処理済み")
         self._finalize_sect_change_history()
 
     def ret_votes_id(self, id):
         """指定した法案IDの投票行動を取得する"""
-        request_votes = requests.get(self.CVL_bills[id]['url'])
+        request_votes = polite_requester.get(self.CVL_bills[id]['url'])
         soup_votes = BeautifulSoup(request_votes.content.decode("utf-8", "ignore"), "html.parser")
 
         # 起立採決チェック
