@@ -1,6 +1,7 @@
+---
 name: Test attendance extraction (experimental)
 
-on:
+"on":
   workflow_dispatch:
     inputs:
       session:
@@ -43,7 +44,9 @@ jobs:
         env:
           NDLOCR_LITE_SRC: ${{ github.workspace }}/ndlocr-lite/src
         run: |
-          python3 attendance.py --session "${{ github.event.inputs.session }}" --date "${{ github.event.inputs.date }}"
+          python3 attendance.py \
+            --session "${{ github.event.inputs.session }}" \
+            --date "${{ github.event.inputs.date }}"
 
       - name: Upload results as artifact
         uses: actions/upload-artifact@v4
