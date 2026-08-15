@@ -1,0 +1,55 @@
+name: Test attendance extraction (experimental)
+
+on:
+  workflow_dispatch:
+    inputs:
+      session:
+        description: '対象の会期番号'
+        required: true
+        default: '221'
+      date:
+        description: '開催日（YYYY-MM-DD）。空欄なら会期内の全開催日が対象'
+        required: false
+        default: ''
+
+jobs:
+  test-attendance:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout congressdata
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install poppler-utils (pdf2imageの依存)
+        run: sudo apt-get update && sudo apt-get install -y poppler-utils
+
+      - name: Install congressdata dependencies
+        run: pip install -r requirements.txt
+
+      - name: Checkout NDLOCR-Lite
+        uses: actions/checkout@v4
+        with:
+          repository: ndl-lab/ndlocr-lite
+          path: ndlocr-lite
+
+      - name: Install NDLOCR-Lite dependencies
+        run: pip install -r ndlocr-lite/requirements.txt
+
+      - name: Run attendance extraction
+        env:
+          NDLOCR_LITE_SRC: ${{ github.workspace }}/ndlocr-lite/src
+        run: |
+          python3 attendance.py --session "${{ github.event.inputs.session }}" --date "${{ github.event.inputs.date }}"
+
+      - name: Upload results as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: attendance-results-${{ github.event.inputs.session }}
+          path: |
+            data/attendance_*.json
+            data/attendance_pages/*.png
+          if-no-files-found: warn
