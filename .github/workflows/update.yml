@@ -40,3 +40,18 @@ jobs:
           git commit -m "Update vote data $(date +'%Y-%m-%d')"
           git pull --rebase
           git push
+
+      # 投票データのコミット後に実行する（ここで失敗しても投票データは残る）
+      - name: Update bill info
+        run: python bills.py --update
+
+      - name: Commit and push bill info
+        run: |
+          git add data/bills_*.json
+          if git diff --staged --quiet; then
+            echo "変更なし"
+            exit 0
+          fi
+          git commit -m "Update bill info $(date +'%Y-%m-%d')"
+          git pull --rebase
+          git push

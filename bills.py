@@ -12,6 +12,7 @@ votes_{会期}.csv の法案IDと結びつけるモジュール（issue #4）。
 使い方:
     python bills.py --import-csv gian.csv --sessions 214 217 219 221
     python bills.py --fetch 214 216 222
+    python bills.py --update          # 定期実行用
 """
 import argparse
 import csv
@@ -148,8 +149,13 @@ def parse_detail(html):
     return values, " ".join(vote_urls)
 
 
+def is_settled(rec):
+    """この先内容が変わらない議案（公布済み、または公布を伴わない形で結論が出たもの）"""
+    return bool(rec["promulgated_on"]) or rec["decision"] in ("否決", "同意", "承認", "承諾", "是認")
+
+
 def fetch_session(session, known):
-    """公布済みの議案は内容が変わらないので、保存済みならページを取り直さない"""
+    """結論の出た議案は内容が変わらないので、保存済みならページを取り直さない"""
     url = GIAN_URL.format(session)
     page = polite_requester.get(url)
     items = parse_list(page.content.decode("utf-8", "ignore"), url) if page.status_code == 200 else []
@@ -160,7 +166,7 @@ def fetch_session(session, known):
         if i % 20 == 0:
             print(f"  進捗: {i}/{len(items)} 件", flush=True)
         old = known.get(f"{int(sess)}-{kind}-{int(number)}")
-        if old and old["promulgated_on"]:
+        if old and is_settled(old):
             bills[record_id(old)] = old
             continue
         detail = polite_requester.get(link)
@@ -223,14 +229,35 @@ def load(session):
         return json.load(f)["bills"]
 
 
-def save(session, bills, source):
+def save(session, bills, source, is_open=False):
     titles = load_vote_titles(session)
     left = link_votes(bills, titles)
     with open(bills_path(session), "w", encoding="utf-8") as f:
-        json.dump({"_source": source, "bills": bills}, f, ensure_ascii=False, indent=1)
+        # _open: 最新の会期のしるし。次の会期が始まった後に一度だけ取り直して外す
+        head = {"_source": source, **({"_open": True} if is_open else {})}
+        json.dump({**head, "bills": bills}, f, ensure_ascii=False, indent=1)
     print(f"第{session}回: 議案{len(bills)}件 / 投票{len(titles)}件中{len(titles) - len(left)}件と対応")
     for vote_id, title in left.items():
         print(f"  未対応 {vote_id}: {title[:60]}")
+
+
+def sessions_to_update(latest):
+    """
+    定期実行で取り直す会期。
+    最新の会期、前回まで最新だった会期、保存済みの次から最新までの会期。
+    """
+    saved, targets = [], {latest}
+    for name in os.listdir(DATA_DIR):
+        m = re.fullmatch(r"bills_(\d+)\.json", name)
+        if not m:
+            continue
+        saved.append(int(m[1]))
+        with open(os.path.join(DATA_DIR, name), encoding="utf-8") as f:
+            if json.load(f).get("_open"):
+                targets.add(int(m[1]))
+    if saved:
+        targets.update(range(max(saved) + 1, latest + 1))
+    return sorted(targets)
 
 
 if __name__ == "__main__":
@@ -238,13 +265,22 @@ if __name__ == "__main__":
     ap.add_argument("--import-csv", help="SmartNews の gian.csv")
     ap.add_argument("--sessions", nargs="+", type=int, default=[])
     ap.add_argument("--fetch", nargs="+", type=int, default=[], help="参議院サイトから取得する会期（複数可）")
+    ap.add_argument("--update", action="store_true", help="定期実行用。必要な会期だけ更新する")
     args = ap.parse_args()
+    latest = None
+    if args.update:
+        from main import get_latest_session_number
+        latest = get_latest_session_number()
+        if latest is None:
+            raise SystemExit("最新の会期番号を取得できませんでした")
+        args.fetch = sessions_to_update(latest)
+        print(f"議案情報を更新する会期: {args.fetch}")
     for n in args.sessions if args.import_csv else []:
         save(n, import_smartnews(args.import_csv, n), f"{SMARTNEWS_URL} (MIT License)。原典は参議院ウェブサイト")
     errors = []
     for n in args.fetch:  # 会期ごとに保存するので、途中で失敗しても取得済みの分は残る
         try:
-            save(n, fetch_session(n, load(n)), GIAN_URL.format(n))
+            save(n, fetch_session(n, load(n)), GIAN_URL.format(n), is_open=(n == latest))
         except (RuntimeError, requests.exceptions.RequestException) as e:
             print(f"第{n}回: 失敗 → {e}")
             errors.append(n)
