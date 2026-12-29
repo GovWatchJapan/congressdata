@@ -44,6 +44,10 @@ def apply_snapshot(history, sects, as_of, source_url, basis="official"):
         if entries and entries[-1]["sect"] == sect:
             entries[-1]["last_seen"] = max(entries[-1]["last_seen"], as_of)
             continue
+        # 手動で登録した改称・解散より前の会派が出てきた場合は、
+        # ページの更新が止まっているとみなして無視する（閉会後の議員一覧など）
+        if entries and entries[-1]["basis"] == "event" and sect in [e["sect"] for e in entries[:-1]]:
+            continue
         if entries:
             changes.append((name, entries[-1]["sect"], sect))
         entries.append({"sect": sect, "first_seen": as_of, "last_seen": as_of,

@@ -51,7 +51,7 @@ class PoliteRequester:
                 time.sleep(wait)
                 response = self._request(url, **kwargs)
 
-        if cacheable and response.status_code == 200:
+        if cacheable and response.status_code in (200, 404):
             self._page_cache[url] = response
         return response
 
@@ -143,11 +143,12 @@ class ScrapingConcillors:
         soup_CVL_IP = BeautifulSoup(CVL_IP.content.decode("utf-8", "ignore"), "html.parser")
         end = "{}/{}".format(self.CVL_session['number'], self.index_session)
         session = soup_CVL_IP.find(href=re.compile('/' + end))
-        if session is None:
+        # 一覧に未掲載でも、投票結果ページがあれば取得する
+        if session is None and polite_requester.get(self.CVL_commonurl + end).status_code != 200:
             print("その会期は存在しません")
             return
         else:
-            self.CVL_session['name'] = session.text
+            self.CVL_session['name'] = session.text if session else f"第{self.CVL_session['number']}回"
             self.CVL_session['url'] = "{}{}".format(self.CVL_commonurl, end)
             self.CVL_session['url_concillors'] = "{}{}/{}".format(
                 self.CVL_concillorsurl, self.CVL_session['number'], self.index_concillors)

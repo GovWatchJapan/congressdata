@@ -82,7 +82,29 @@ def get_target_sessions():
             'is_closed': end_date < today,
         })
 
-    return sorted(sessions, key=lambda s: s['number'])
+    sessions.sort(key=lambda s: s['number'])
+    # 開会中の会期が一覧に載らないことがある（第222回で発生）ので、次の回を直接確かめる
+    if sessions:
+        for number in find_unlisted_sessions(sessions[-1]['number']):
+            print(f"第{number}回は会期一覧にありませんが、投票結果ページがあるため対象にします")
+            sessions.append({'number': number, 'end_date': None, 'is_closed': False})
+    return sessions
+
+
+def find_unlisted_sessions(listed_max):
+    """
+    会期一覧の最大回次より後で、投票結果ページがすでにある会期番号を返す。
+    通常の週は、存在しないページへの1リクエストで終わる。
+    """
+    found = []
+    number = listed_max + 1
+    while len(found) < 3:
+        url = f"https://www.sangiin.go.jp/japanese/touhyoulist/{number}/vote_ind.htm"
+        if polite_requester.get(url).status_code != 200:
+            break
+        found.append(number)
+        number += 1
+    return found
 
 
 def get_latest_session_number():
@@ -102,7 +124,10 @@ def get_latest_session_number():
         if m_num:
             numbers.append(int(m_num.group(1)))
 
-    return max(numbers) if numbers else None
+    if not numbers:
+        return None
+    unlisted = find_unlisted_sessions(max(numbers))
+    return unlisted[-1] if unlisted else max(numbers)
 
 
 # ── アーカイブURL設定の読み込み ───────────────────
@@ -703,7 +728,8 @@ def mark_finalized_if_complete(session, sc, status, today=None):
     永久に欠けてしまう（第221回で実際に起きた）。
     """
     today = today or datetime.date.today()
-    if today < session['end_date'] + datetime.timedelta(days=FINALIZE_GRACE_DAYS):
+    # end_date が None = 会期一覧に未掲載で、終了日が分からない
+    if session['end_date'] is None or today < session['end_date'] + datetime.timedelta(days=FINALIZE_GRACE_DAYS):
         return False
     if not sc.CVL_bills:
         return False  # 一覧ページが読めなかった可能性があるため、完結とはみなさない
