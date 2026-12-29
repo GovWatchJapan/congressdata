@@ -87,8 +87,8 @@ def make_record(kind, session, number, title, url, get, vote_url):
     for key in DATE_KEYS:
         rec[key] = to_iso(rec[key])
     rec["sponsor_lead"], rec["sponsor_others"] = split_sponsor(rec["sponsor"])
-    m = re.search(r"(\d+-\d+-v\d+)", vote_url or "")
-    rec["vote_ids"] = [m[1]] if m else []
+    # 1つの議案が複数回に分けて採決されることがある（同意人事、決算など）
+    rec["vote_ids"] = list(dict.fromkeys(re.findall(r"\d+-\d+-v\d+", vote_url or "")))
     return rec
 
 
@@ -126,9 +126,12 @@ def parse_list(html, base_url):
 
 
 def parse_detail(html):
-    """議案の個別ページ → ({'表の名前 - 見出し': 値}, 投票結果ページのURL)"""
-    values, vote_url = {}, ""
-    for table in BeautifulSoup(html, "html.parser").find_all("table"):
+    """議案の個別ページ → ({'表の名前 - 見出し': 値}, 投票結果ページのURL（複数あれば空白区切り）)"""
+    values = {}
+    soup = BeautifulSoup(html, "html.parser")
+    # 採決方法の行が複数あっても取りこぼさないよう、ページ内の投票結果リンクをすべて拾う
+    vote_urls = [a["href"] for a in soup.find_all("a", href=re.compile(r"\d+-\d+-v\d+\.htm"))]
+    for table in soup.find_all("table"):
         for tr in table.find_all("tr"):
             th, td = tr.find("th"), tr.find("td")
             if not (th and td):
@@ -137,8 +140,7 @@ def parse_detail(html):
             values[key] = td.get_text()
             if key == f"{P} - 採決方法":
                 values[key] = re.split(r"[（(]", values[key])[0]
-                vote_url = td.a["href"] if td.a else ""
-    return values, vote_url
+    return values, " ".join(vote_urls)
 
 
 def fetch_session(session, known):
