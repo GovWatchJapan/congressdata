@@ -73,6 +73,7 @@ def title_key(title):
     """投票ページと議案ページの件名を比べるため、「日程第１」や「（衆議院提出）」を除く"""
     s = re.sub(r"\s", "", unicodedata.normalize("NFKC", title))
     s = re.sub(r"^日程第\d+", "", s)
+    s = re.sub(r"「委員長報告のとおり[^」]*」$", "", s)  # 決算は「是認」「警告」が別々の投票になる
     while True:
         t = re.sub(r"\([^()]*(提出|送付|継続|発議)[^()]*\)$", "", s)
         if t == s:
@@ -136,7 +137,11 @@ def parse_detail(html):
             th, td = tr.find("th"), tr.find("td")
             if not (th and td):
                 continue
-            key = f"{table.get('summary', '')} - {clean(th.get_text())}"
+            heading = clean(th.get_text())
+            # 委員会の結果は「議決・継続結果」のほか「議決」という見出しのページがある
+            if table.get("summary", "") == C and heading.startswith("議決") and heading != "議決日":
+                heading = "議決・継続結果"
+            key = f"{table.get('summary', '')} - {heading}"
             values[key] = td.get_text()
             if key == f"{P} - 採決方法":
                 values[key] = re.split(r"[（(]", values[key])[0]
