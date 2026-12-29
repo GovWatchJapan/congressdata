@@ -1,0 +1,34 @@
+name: Test profile fetch (experimental)
+
+"on":
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: '取得する人数の上限（全員なら 1000）'
+        required: true
+        default: '3'
+
+jobs:
+  test-profiles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - run: pip install -r requirements.txt
+
+      - name: Fetch profiles
+        env:
+          LIMIT: ${{ github.event.inputs.limit }}
+        run: python profiles.py --limit "$LIMIT"
+
+      - name: Upload result as artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: profiles
+          path: data/profiles.json

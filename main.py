@@ -301,6 +301,17 @@ def diff_members(old_members, new_members):
     return changes
 
 
+def keep_fetched_at(old_members, new_members):
+    """
+    取得日(fetched_at)以外が前回と同じ議員は、前回の取得日を引き継ぐ。
+    毎週全員の行が書き換わると、会派などの実際の変更がコミットの差分に埋もれるため。
+    """
+    for name, info in new_members.items():
+        old = (old_members or {}).get(name)
+        if old and {**old, 'fetched_at': ''} == {**info, 'fetched_at': ''}:
+            info['fetched_at'] = old.get('fetched_at', '')
+
+
 def save_members_json(sc, session_num):
     """
     CVL_concillors を、出典に応じて2つのファイルに分けて保存する。
@@ -340,6 +351,7 @@ def save_members_json(sc, session_num):
                 json.dump(log_data, f, ensure_ascii=False, indent=2)
             print(f"  議員情報の変更を検出: {len(changes)}名 → {log_path}")
 
+    keep_fetched_at(old_members, new_master)
     with open(path, 'w', encoding='utf-8') as f:
         json.dump(new_master, f, ensure_ascii=False, indent=2)
     print(f"  議員情報保存（マスター・official/missing）: {path}（{len(new_master)}名）")
@@ -348,6 +360,7 @@ def save_members_json(sc, session_num):
     if new_archive:
         archive_path = members_archive_json_path(session_num)
         existing_archive = load_members_archive_json(session_num) or {}
+        keep_fetched_at(existing_archive, new_archive)
         existing_archive.update(new_archive)
         with open(archive_path, 'w', encoding='utf-8') as f:
             json.dump(existing_archive, f, ensure_ascii=False, indent=2)
