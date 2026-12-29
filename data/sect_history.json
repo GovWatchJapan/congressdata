@@ -224,7 +224,7 @@
     {
       "basis": "event",
       "first_seen": "2026-12-24",
-      "last_seen": "2026-12-24",
+      "last_seen": "2026-12-29",
       "sect": "無所属",
       "source_url": "https://www.jiji.com/jc/article?k=2026122400515&g=pol"
     }
@@ -547,6 +547,13 @@
       "last_seen": "2026-12-24",
       "sect": "無所属",
       "source_url": "https://www.jiji.com/jc/article?k=2026122400515&g=pol"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "大津力": [
@@ -585,7 +592,7 @@
     {
       "basis": "event",
       "first_seen": "2026-12-24",
-      "last_seen": "2026-12-24",
+      "last_seen": "2026-12-29",
       "sect": "無所属",
       "source_url": "https://www.jiji.com/jc/article?k=2026122400515&g=pol"
     }
@@ -617,7 +624,7 @@
     {
       "basis": "event",
       "first_seen": "2026-12-24",
-      "last_seen": "2026-12-24",
+      "last_seen": "2026-12-29",
       "sect": "無所属",
       "source_url": "https://www.jiji.com/jc/article?k=2026122400515&g=pol"
     }
@@ -1115,6 +1122,13 @@
       "last_seen": "2026-12-29",
       "sect": "立憲",
       "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "木村義雄": [
@@ -1144,7 +1158,7 @@
     {
       "basis": "event",
       "first_seen": "2026-12-24",
-      "last_seen": "2026-12-24",
+      "last_seen": "2026-12-29",
       "sect": "無所属",
       "source_url": "https://www.jiji.com/jc/article?k=2026122400515&g=pol"
     }
@@ -1327,6 +1341,13 @@
       "last_seen": "2026-12-29",
       "sect": "立憲",
       "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "森本真治": [
@@ -1363,6 +1384,13 @@
       "last_seen": "2026-12-29",
       "sect": "立憲",
       "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "橋本聖子": [
@@ -1856,6 +1884,13 @@
       "last_seen": "2026-12-29",
       "sect": "立憲",
       "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "脇雅昭": [
@@ -2207,6 +2242,13 @@
       "last_seen": "2026-12-29",
       "sect": "立憲",
       "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/220/giin.htm"
+    },
+    {
+      "basis": "official",
+      "first_seen": "2026-12-29",
+      "last_seen": "2026-12-29",
+      "sect": "自由",
+      "source_url": "https://www.sangiin.go.jp/japanese/joho1/kousei/giin/222/giin.htm"
     }
   ],
   "馬場成志": [
