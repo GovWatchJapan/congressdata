@@ -3,6 +3,7 @@ import requests
 from bs4 import BeautifulSoup
 import re
 import datetime
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin
 import time
 import random
@@ -10,6 +11,9 @@ import random
 REQUEST_MIN_DELAY = 0.8       # 最低でもこれだけは間隔を空ける
 REQUEST_MAX_DELAY = 5.0       # 応答が遅くても、際限なく広げすぎない上限
 REQUEST_LATENCY_FACTOR = 2.0  # 直近の応答時間の何倍を次の間隔にするか
+REQUEST_TIMEOUT = 60          # 応答がないとき、これ以上は待たない（秒）
+RETRY_AFTER_DEFAULT = 30.0    # 429/503 で Retry-After が無い・読めないときの待機秒数
+RETRY_AFTER_MAX = 300.0       # Retry-After がこれより長ければ再試行せず諦める
 USER_AGENT = (
     "GovWatchJapan-congressdata/1.0 "
     "(+https://github.com/GovWatchJapan/congressdata; "
@@ -21,37 +25,65 @@ class PoliteRequester:
     """
     情報源サーバーへの配慮のため、リクエスト間隔を管理するクラス。
 
-    ・前回リクエストの「開始」からの経過時間を基準に、最低限必要な
-      待機時間だけを差し引く（処理時間を無駄に足さない）
+    ・応答を受け取り終えてから次のリクエストまで、必ず間隔を空ける
+      （こちらの処理にかかった時間は差し引く）
     ・サーバーの応答時間に応じて、次回の間隔を適応的に調整する
       （応答が遅い＝負荷がかかっているとみなし、間隔を広げる）
-    ・429 / 503 応答時は Retry-After ヘッダーを尊重する
+    ・429 / 503 応答時は Retry-After ヘッダーに従って待ち、1回だけ再試行する
+    ・同じ実行の中で同じページは1回しか取得しない
     """
 
     def __init__(self):
         self._next_delay = REQUEST_MIN_DELAY
         self._last_request_started_at = None
+        self._page_cache = {}  # 同じ実行の中で同じページを二度取りに行かないための控え
 
     def get(self, url, **kwargs):
+        cacheable = not kwargs
+        if cacheable and url in self._page_cache:
+            return self._page_cache[url]
+
+        response = self._request(url, **kwargs)
+        if response.status_code in (429, 503):
+            wait = self._retry_after_seconds(response)
+            if wait <= RETRY_AFTER_MAX:
+                print(f"  {response.status_code}応答: {wait:.0f}秒待機して1回だけ再試行します")
+                time.sleep(wait)
+                response = self._request(url, **kwargs)
+
+        if cacheable and response.status_code in (200, 404):
+            self._page_cache[url] = response
+        return response
+
+    def _request(self, url, **kwargs):
         self._wait_if_needed()
 
-        headers = kwargs.pop('headers', {})
+        headers = dict(kwargs.pop('headers', None) or {})
         headers.setdefault('User-Agent', USER_AGENT)
+        kwargs.setdefault('timeout', REQUEST_TIMEOUT)
 
         start = time.monotonic()
+        self._last_request_started_at = start
         response = requests.get(url, headers=headers, **kwargs)
         elapsed = time.monotonic() - start
-        self._last_request_started_at = time.monotonic()
-
-        if response.status_code in (429, 503) and 'Retry-After' in response.headers:
-            retry_after = float(response.headers['Retry-After'])
-            print(f"  {response.status_code}応答: Retry-Afterに従い{retry_after}秒待機します")
-            time.sleep(retry_after)
 
         adaptive = min(REQUEST_MAX_DELAY, max(REQUEST_MIN_DELAY, elapsed * REQUEST_LATENCY_FACTOR))
-        self._next_delay = adaptive * random.uniform(0.9, 1.1)
-
+        self._next_delay = elapsed + adaptive * random.uniform(0.9, 1.1)
         return response
+
+    @staticmethod
+    def _retry_after_seconds(response):
+        """Retry-After は秒数と日時の2形式がある。読めなければ既定値を返す"""
+        raw = response.headers.get('Retry-After', '')
+        try:
+            return max(0.0, float(raw))
+        except ValueError:
+            pass
+        try:
+            until = parsedate_to_datetime(raw)
+            return max(0.0, (until - datetime.datetime.now(until.tzinfo)).total_seconds())
+        except (TypeError, ValueError):
+            return RETRY_AFTER_DEFAULT
 
     def _wait_if_needed(self):
         if self._last_request_started_at is None:
@@ -111,11 +143,12 @@ class ScrapingConcillors:
         soup_CVL_IP = BeautifulSoup(CVL_IP.content.decode("utf-8", "ignore"), "html.parser")
         end = "{}/{}".format(self.CVL_session['number'], self.index_session)
         session = soup_CVL_IP.find(href=re.compile('/' + end))
-        if session is None:
+        # 一覧に未掲載でも、投票結果ページがあれば取得する
+        if session is None and polite_requester.get(self.CVL_commonurl + end).status_code != 200:
             print("その会期は存在しません")
             return
         else:
-            self.CVL_session['name'] = session.text
+            self.CVL_session['name'] = session.text if session else f"第{self.CVL_session['number']}回"
             self.CVL_session['url'] = "{}{}".format(self.CVL_commonurl, end)
             self.CVL_session['url_concillors'] = "{}{}/{}".format(
                 self.CVL_concillorsurl, self.CVL_session['number'], self.index_concillors)
@@ -131,13 +164,19 @@ class ScrapingConcillors:
                 self.CVL_votes.setdefault(name, {}).update(votes)
         if known_sects:
             self.seed_sect_history(known_sects)
+            # 会派の正式名を先に入れておく。こうしないと、今回新しい投票がなかった議員の会派が
+            # このあと ret_concillors() で giin.htm の略称（「自民」など）に置き換わってしまう。
+            for name, sect in known_sects.items():
+                self.CVL_concillors.setdefault(name, {
+                    'sect': sect, 'url': '', 'district': '', 'term': '',
+                    'change': '', 'role': '',
+                    'source': 'missing', 'source_url': '', 'fetched_at': '',
+                })
 
         self.ret_votes()
         self.ret_concillors()
-        try:
-            self.ret_yakuin()
-        except requests.exceptions.RequestException as e:
-            print(f"役員情報の取得に失敗しました（{e}）")
+        # 役職は main.py の backfill_roles() が members_*.json に書き込み済み。
+        # ここで yakuin.htm を取り直すと同じページを二度読むことになるため、呼ばない。
 
     def ret_yakuin(self, url=None):
         """
@@ -164,6 +203,10 @@ class ScrapingConcillors:
                 self.CVL_concillorsurl, self.CVL_session['number'], self.index_yakuin)
 
         request_page = polite_requester.get(url)
+        if request_page.status_code != 200:
+            print(f"役員情報が取得できませんでした（status={request_page.status_code}, url={url}）")
+            self.CVL_officers = {}
+            return {}
         soup = BeautifulSoup(request_page.content.decode("utf-8", "ignore"), "html.parser")
 
         officers = {}
@@ -271,6 +314,7 @@ class ScrapingConcillors:
                 self.CVL_concillors[name]['source']     = info['source']
                 self.CVL_concillors[name]['source_url'] = info['source_url']
                 self.CVL_concillors[name]['fetched_at'] = info['fetched_at']
+                self.CVL_concillors[name].setdefault('role', '')
             else:
                 self.CVL_concillors[name] = info
 
@@ -303,11 +347,13 @@ class ScrapingConcillors:
                 continue  # アーカイブにも情報がない
 
             self.CVL_concillors[name] = {
-                'sect':       archived.get('sect', current.get('sect', '') if current else ''),
+                # 今回の投票ページで会派が分かっているなら、古い保存値よりそちらを優先する
+                'sect':       (current or {}).get('sect') or archived.get('sect', ''),
                 'url':        archived.get('url', ''),
                 'district':   archived.get('district', ''),
                 'term':       archived.get('term', ''),
                 'change':     current.get('change', '') if current else '',
+                'role':       archived.get('role', ''),
                 'source':     'archive',
                 'source_url': archived.get('source_url', ''),
                 'fetched_at': archived.get('fetched_at', ''),
@@ -446,6 +492,11 @@ class ScrapingConcillors:
     def ret_votes_id(self, id):
         """指定した法案IDの投票行動を取得する"""
         request_votes = polite_requester.get(self.CVL_bills[id]['url'])
+        if request_votes.status_code != 200:
+            # エラーページを「起立採決」と誤認して記録すると、二度と取り直されなくなる。
+            # vote_type を付けずに戻り、次回の実行で再取得させる。
+            print(f"[RETRY] {id} : 取得失敗（status={request_votes.status_code}）→ 次回再取得")
+            return None
         soup_votes = BeautifulSoup(request_votes.content.decode("utf-8", "ignore"), "html.parser")
 
         # 起立採決チェック
@@ -476,7 +527,8 @@ class ScrapingConcillors:
                     if name not in self.CVL_concillors:
                         self.CVL_concillors[name] = {
                             'sect': current_party, 'url': '', 'district': '', 'term': '',
-                            'change': '', 'source': 'missing', 'source_url': '', 'fetched_at': '',
+                            'change': '', 'role': '',
+                            'source': 'missing', 'source_url': '', 'fetched_at': '',
                         }
 
                     # 仕組みA：その議員が各法案の投票ページでどの会派と表示されていたかを
